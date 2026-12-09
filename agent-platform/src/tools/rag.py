@@ -3,9 +3,12 @@
 import asyncio
 import hashlib
 import json
+import math
 import os
 import pickle
+import re
 import tempfile
+from collections import Counter
 from pathlib import Path
 from threading import RLock
 from typing import Literal
@@ -17,6 +20,86 @@ from .base import BaseTool, registry
 
 KnowledgeBase = Literal["daily", "test"]
 _test_tool = None
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*|[\u4e00-\u9fff]+")
+
+
+def tokenize_for_bm25(text: str) -> list[str]:
+    """轻量中英文混合分词：保留制度编号/英数词元，中文使用单字与二元组。"""
+    tokens: list[str] = []
+    for chunk in _TOKEN_RE.findall(text.casefold()):
+        if "\u4e00" <= chunk[0] <= "\u9fff":
+            tokens.extend(chunk)
+            if len(chunk) > 1:
+                tokens.extend(chunk[i : i + 2] for i in range(len(chunk) - 1))
+        else:
+            tokens.append(chunk)
+            parts = [part for part in re.split(r"[-_.]", chunk) if part]
+            if len(parts) > 1:
+                tokens.extend(parts)
+    return tokens
+
+
+def bm25_scores(query: str, documents: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
+    """对文档集合计算 Okapi BM25 词法相关性分数。"""
+    if not documents:
+        return []
+    query_tokens = set(tokenize_for_bm25(query))
+    if not query_tokens:
+        return [0.0] * len(documents)
+
+    tokenized_docs = [tokenize_for_bm25(doc) for doc in documents]
+    doc_count = len(tokenized_docs)
+    avgdl = sum(len(tokens) for tokens in tokenized_docs) / doc_count or 1.0
+    term_freqs = [Counter(tokens) for tokens in tokenized_docs]
+    doc_freqs = Counter()
+    for tf in term_freqs:
+        for token in query_tokens:
+            if tf[token] > 0:
+                doc_freqs[token] += 1
+
+    scores: list[float] = []
+    for tokens, tf in zip(tokenized_docs, term_freqs):
+        dl = len(tokens)
+        score = 0.0
+        for token in query_tokens:
+            freq = tf[token]
+            if freq == 0:
+                continue
+            df = doc_freqs[token]
+            idf = math.log((doc_count - df + 0.5) / (df + 0.5) + 1.0)
+            denom = freq + k1 * (1.0 - b + b * dl / avgdl)
+            score += idf * (freq * (k1 + 1.0)) / denom
+        scores.append(score)
+    return scores
+
+
+def fuse_rankings(
+    vector_scores: dict[int, float],
+    lexical_scores: dict[int, float],
+    k: int = 60,
+) -> list[tuple[int, float]]:
+    """使用 Reciprocal Rank Fusion 融合向量与 BM25 词法排名。"""
+    vector_order = sorted(vector_scores, key=lambda idx: vector_scores[idx], reverse=True)
+    lexical_order = sorted(
+        (idx for idx, score in lexical_scores.items() if score > 0),
+        key=lambda idx: lexical_scores[idx],
+        reverse=True,
+    )
+    rrf: dict[int, float] = {}
+    for rank, idx in enumerate(vector_order, start=1):
+        rrf[idx] = rrf.get(idx, 0.0) + 1.0 / (k + rank)
+    for rank, idx in enumerate(lexical_order, start=1):
+        rrf[idx] = rrf.get(idx, 0.0) + 1.0 / (k + rank)
+    ranked = sorted(
+        rrf,
+        key=lambda idx: (
+            rrf[idx],
+            lexical_scores.get(idx, 0.0),
+            vector_scores.get(idx, float("-inf")),
+        ),
+        reverse=True,
+    )
+    return [(idx, rrf[idx]) for idx in ranked]
 
 
 class DocumentUnpickler(pickle.Unpickler):
@@ -238,11 +321,16 @@ class RAGTool(BaseTool):
                     return {"success": True, "results": [], "total_docs": 0}
                 self._load_model()
                 vector = self.model.encode([query], normalize_embeddings=True).astype(np.float32)
-                scores, indices = self.index.search(vector, min(top_k, len(self.documents)))
+                candidate_k = min(len(self.documents), max(top_k * 3, 10))
+                scores, indices = self.index.search(vector, candidate_k)
+                vector_scores = {
+                    int(i): float(score) for score, i in zip(scores[0], indices[0]) if i >= 0
+                }
+                lexical_list = bm25_scores(query, self.documents)
+                lexical_scores = {i: score for i, score in enumerate(lexical_list) if score > 0}
+                fused = fuse_rankings(vector_scores, lexical_scores)[:top_k]
                 results = []
-                for score, i in zip(scores[0], indices[0]):
-                    if i < 0:
-                        continue
+                for i, fused_score in fused:
                     source = self._source(i)
                     content, excerpted = self._excerpt(query, self.documents[i])
                     info = source["metadata"]
@@ -262,7 +350,9 @@ class RAGTool(BaseTool):
                             "source_id": source["source_id"],
                             "content": content,
                             "excerpted": excerpted,
-                            "score": float(score),
+                            "score": float(fused_score),
+                            "vector_score": float(vector_scores.get(i, 0.0)),
+                            "lexical_score": float(lexical_scores.get(i, 0.0)),
                         }
                     )
                 return {
@@ -275,15 +365,19 @@ class RAGTool(BaseTool):
             return {"success": False, "error": str(exc)}
 
     def select_passages(self, query, passages, limit=4):
-        """复用嵌入模型检索临时附件，不向共享知识库写入内容。"""
+        """复用嵌入模型与 BM25 词法融合检索临时附件，不向共享知识库写入内容。"""
+        if not passages:
+            return []
         with self._lock:
             self._load_model()
-            vectors = self.model.encode(
-                [query, *[item["text"] for item in passages]], normalize_embeddings=True
-            )
-            scores = np.asarray(vectors[1:]) @ np.asarray(vectors[0])
-            ranked = sorted(range(len(passages)), key=lambda i: float(scores[i]), reverse=True)
-            return [passages[i] for i in ranked[:limit]]
+            texts = [item["text"] for item in passages]
+            vectors = self.model.encode([query, *texts], normalize_embeddings=True)
+            vec_scores = np.asarray(vectors[1:]) @ np.asarray(vectors[0])
+            vector_map = {i: float(vec_scores[i]) for i in range(len(passages))}
+            lexical_list = bm25_scores(query, texts)
+            lexical_map = {i: score for i, score in enumerate(lexical_list) if score > 0}
+            fused = fuse_rankings(vector_map, lexical_map)[:limit]
+            return [passages[i] for i, _ in fused]
 
     def add_documents(self, documents: list[str], metadata=None, deduplicate=False):
         try:
