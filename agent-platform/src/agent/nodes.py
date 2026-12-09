@@ -10,6 +10,7 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from src.agent.context import ContextLimitError, fit_messages
+from src.agent.skills import load_skill_context
 from src.config import Config
 from src.tools.base import registry
 from src.tools.rag import get_knowledge_tool
@@ -160,10 +161,17 @@ def reference_error(answer, messages):
 
 async def plan_node(state, llm, profile="general"):
     prompt, allowed = profile_policy(profile)
-    messages, removed = fit_messages(state.messages)
+    skill_context = load_skill_context(state.skill_id)
+    if skill_context:
+        prompt = SYSTEM_PROMPT + skill_context
+        allowed = {"web_search"}
     schemas = registry.list_tools()
     if allowed is not None:
         schemas = [schema for schema in schemas if schema["function"]["name"] in allowed]
+    extra_prompt_bytes = len(skill_context.encode("utf-8")) if skill_context else 0
+    messages, removed = fit_messages(
+        state.messages, extra_prompt_bytes=extra_prompt_bytes, tools=schemas
+    )
     response = await llm.bind_tools(schemas).ainvoke([SystemMessage(content=prompt), *messages])
     if response.response_metadata.get("finish_reason") == "length":
         raise ContextLimitError("模型回复达到输出上限，请缩小问题或调整 OUTPUT_TOKENS。")
@@ -175,7 +183,12 @@ async def plan_node(state, llm, profile="general"):
             raise ValueError("模型返回了无效的工具调用标识。")
         calls.append({"id": call["id"], "tool": call["name"], "parameters": call["args"]})
     references_changed = False
-    if profile == "knowledge" and not calls and isinstance(response.content, str):
+    if (
+        profile == "knowledge"
+        and not state.skill_id
+        and not calls
+        and isinstance(response.content, str)
+    ):
         normalized = normalize_references(response.content, messages)
         references_changed = normalized != response.content
         response = response.model_copy(update={"content": normalized})
@@ -220,6 +233,8 @@ async def plan_node(state, llm, profile="general"):
 
 async def execute_node(state, profile="general"):
     _, allowed = profile_policy(profile)
+    if state.skill_id:
+        allowed = {"web_search"}
     results, messages = [], []
     for call in state.tool_calls:
         name = call["tool"]

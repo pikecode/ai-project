@@ -16,12 +16,19 @@ def byte_cost(value):
     return len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"))
 
 
-def input_budget():
+def input_budget(extra_prompt_bytes: int = 0, tools: list[dict] | None = None):
     config = Config.from_env()
     if config.context_tokens < 4096 or not 128 <= config.output_tokens < config.context_tokens:
         raise ContextLimitError("上下文配置无效，请检查 CONTEXT_TOKENS 和 OUTPUT_TOKENS。")
     # 保留消息模板、系统提示和服务端工具模板的余量。
-    return config.context_tokens - config.output_tokens - byte_cost(registry.list_tools()) - 1024
+    tool_schemas = registry.list_tools() if tools is None else tools
+    return (
+        config.context_tokens
+        - config.output_tokens
+        - byte_cost(tool_schemas)
+        - 1024
+        - extra_prompt_bytes
+    )
 
 
 def message_cost(message):
@@ -31,10 +38,12 @@ def message_cost(message):
     return cost
 
 
-def fit_messages(messages):
+def fit_messages(messages, extra_prompt_bytes: int = 0, tools: list[dict] | None = None):
     """仅移除完整的旧轮次；当前问题和正在执行的工具轮次不得截断。"""
     messages = list(messages)
-    budget = input_budget()
+    budget = input_budget(extra_prompt_bytes=extra_prompt_bytes, tools=tools)
+    if budget <= 0:
+        raise ContextLimitError("当前模式提示词或上下文配置超出预算，请调整 CONTEXT_TOKENS。")
     groups = []
     for message in messages:
         if isinstance(message, HumanMessage) or not groups:

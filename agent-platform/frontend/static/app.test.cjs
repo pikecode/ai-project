@@ -23,7 +23,7 @@ function setup() {
         }
     };
     class FormData { append() {} }
-    const context = vm.createContext({document, TextDecoder, AbortController, FormData, console,
+    const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
     return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource})', context)};
@@ -77,6 +77,44 @@ test('send preserves attachment question and replaces final message instead of a
     assert.equal(request.attachment, 'uploads/test.pdf');
     assert.equal(document.getElementById('chat').children[1].textContent, '回答');
     assert.equal(document.getElementById('send').disabled, false);
+});
+
+test('skill mode is sent to the agent and scopes conversation history', async () => {
+    const {api, context, document} = setup();
+    vm.runInContext('currentSkill = "ai-product-due-diligence"', context);
+    document.getElementById('message').value = '评估一个 AI 产品';
+    let request;
+    let historyUrl;
+    context.fetch = async (url, options) => {
+        if (url.startsWith('/api/conversations')) {
+            historyUrl = url;
+            return {ok: true, json: async () => []};
+        }
+        request = JSON.parse(options.body);
+        return {ok: true, body: stream('data: {"type":"done","response":"完成","conversation_id":"skill-chat"}\n\n')};
+    };
+    await api.send();
+    assert.equal(request.skill_id, 'ai-product-due-diligence');
+    assert.match(historyUrl, /skill_id=ai-product-due-diligence/);
+});
+
+test('quote review Agent selects its workflow and sends the agent id', async () => {
+    const {api, context, document} = setup();
+    document.getElementById('skill-mode').value = 'agent:quote-review';
+    vm.runInContext('switchSkillMode()', context);
+    assert.equal(vm.runInContext('currentAgent', context), 'quote-review');
+    assert.equal(document.getElementById('skill-banner').hidden, false);
+    document.getElementById('message').value = '审阅我的报价';
+    let request;
+    context.fetch = async (url, options) => {
+        if (url.startsWith('/api/conversations')) return {ok: true, json: async () => []};
+        request = JSON.parse(options.body);
+        return {ok: true, body: stream('data: {"type":"agent_step","content":"正在检查"}\n\ndata: {"type":"done","response":"审阅完成","conversation_id":"review-chat"}\n\n')};
+    };
+    await api.send();
+    assert.equal(request.agent_id, 'quote-review');
+    assert.equal(request.skill_id, null);
+    assert.match(document.getElementById('task-status').textContent, /已完成/);
 });
 
 test('failed request keeps input and retries the same user message', async () => {

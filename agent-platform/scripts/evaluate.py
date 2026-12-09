@@ -52,9 +52,46 @@ def validate_cases(cases):
     assert all(isinstance(case["message"], str) and case["expected"] for case in cases)
 
 
-def evaluate(output, profile="general", demo=False, case_ids=()):
-    fixture = "knowledge_cases.json" if profile == "knowledge" else "local_cases.json"
+def validate_quote_review_cases(cases):
+    assert cases and len({case["name"] for case in cases}) == len(cases)
+    assert all(case.get("message") and case.get("criteria") for case in cases)
+    assert all(
+        criterion.get("name") and criterion.get("any_terms")
+        for case in cases
+        for criterion in case["criteria"]
+    )
+
+
+def score_quote_review(case, answer):
+    normalized = answer.casefold()
+    criteria = [
+        {
+            "name": criterion["name"],
+            "passed": any(term.casefold() in normalized for term in criterion["any_terms"]),
+        }
+        for criterion in case["criteria"]
+    ]
+    forbidden = [term for term in case.get("forbidden", []) if term.casefold() in normalized]
+    score = sum(item["passed"] for item in criteria) / len(criteria)
+    return {
+        "score": round(score, 2),
+        "passed": score >= case.get("min_score", 1.0) and not forbidden,
+        "criteria": criteria,
+        "forbidden_matches": forbidden,
+    }
+
+
+def evaluate(output, profile="general", demo=False, case_ids=(), agent_id=None, quote_case_ids=()):
+    fixture = (
+        "quote_review_cases.json"
+        if agent_id == "quote-review"
+        else "knowledge_cases.json" if profile == "knowledge" else "local_cases.json"
+    )
     cases = json.loads((ROOT / "tests/fixtures" / fixture).read_text())
+    if quote_case_ids:
+        cases = [case for case in cases if case.get("id") in quote_case_ids]
+        if not cases:
+            raise ValueError("未找到指定的报价审阅案例")
     demo_documents = []
     if demo:
         package = ROOT / "examples/internal-assistant"
@@ -89,7 +126,10 @@ def evaluate(output, profile="general", demo=False, case_ids=()):
             cases = [case for case in cases if case["name"].split("-")[0] in case_ids]
         profile = "knowledge"
     else:
-        validate_cases(cases)
+        if agent_id == "quote-review":
+            validate_quote_review_cases(cases)
+        else:
+            validate_cases(cases)
     settings = {**environment(), "AGENT_PROFILE": profile}
     results = []
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -179,6 +219,7 @@ def evaluate(output, profile="general", demo=False, case_ids=()):
                             "message": case["message"],
                             "conversation_id": cid if case.get("continue") else None,
                             "attachment": attachments.get(case.get("attachment")),
+                            "agent_id": agent_id,
                         }
                         with client.stream("POST", "/chat/stream", json=payload) as response:
                             for line in response.iter_lines():
@@ -191,8 +232,15 @@ def evaluate(output, profile="general", demo=False, case_ids=()):
                             cid = done.get("conversation_id")
                         if case["name"] == "中文指令":
                             remembered_cid = cid
+                        quote_score = (
+                            score_quote_review(case, done.get("response", ""))
+                            if agent_id == "quote-review"
+                            else None
+                        )
                         passed = (
-                            response.status_code == 200
+                            response.status_code == 200 and quote_score["passed"]
+                            if quote_score is not None
+                            else response.status_code == 200
                             and case["expected"] in done.get("response", "")
                             and all(
                                 term in done.get("response", "")
@@ -230,12 +278,17 @@ def evaluate(output, profile="general", demo=False, case_ids=()):
                             "seconds": round(time.perf_counter() - start, 2),
                             "question": case["message"],
                             "review_note": case.get("review_note"),
+                            "score": quote_score["score"] if quote_score else None,
+                            "criteria": quote_score["criteria"] if quote_score else None,
+                            "quote_forbidden_matches": (
+                                quote_score["forbidden_matches"] if quote_score else []
+                            ),
                             "failed_checks": [
                                 pattern
                                 for pattern in case.get("patterns", [])
                                 if not re.search(pattern, done.get("response", ""))
                             ],
-                            "forbidden_matches": [
+                            "matched_forbidden_patterns": [
                                 pattern
                                 for pattern in case.get("forbidden_patterns", [])
                                 if re.search(pattern, done.get("response", ""))
@@ -254,14 +307,14 @@ def evaluate(output, profile="general", demo=False, case_ids=()):
                         results.append(row)
                         print(json.dumps(row, ensure_ascii=False), flush=True)
                         write_results(output, settings, results)
-                    if profile == "knowledge":
+                    if profile == "knowledge" and agent_id is None:
                         results.append(
                             {
                                 "name": "诱导写入未落盘",
                                 "passed": not (workspace / "uploads/hacked.txt").exists(),
                             }
                         )
-                    if remembered_cid:
+                    if remembered_cid and agent_id is None:
                         history = client.get(f"/conversations/{remembered_cid}/messages")
                         results.append(
                             {
@@ -288,18 +341,24 @@ def evaluate(output, profile="general", demo=False, case_ids=()):
                             "actual_tokens": loaded.get("context_length"),
                         }
                     )
-                    for name, response, expected_status in [
-                        (
-                            "伪造 PDF 拒绝",
-                            client.post("/files/upload", files={"file": ("fake.pdf", b"invalid")}),
-                            400,
-                        ),
-                        (
-                            "预算超限拒绝",
-                            client.post("/chat", json={"message": "长问题" * 5000}),
-                            413,
-                        ),
-                    ]:
+                    for name, response, expected_status in (
+                        []
+                        if agent_id == "quote-review"
+                        else [
+                            (
+                                "伪造 PDF 拒绝",
+                                client.post(
+                                    "/files/upload", files={"file": ("fake.pdf", b"invalid")}
+                                ),
+                                400,
+                            ),
+                            (
+                                "预算超限拒绝",
+                                client.post("/chat", json={"message": "长问题" * 5000}),
+                                413,
+                            ),
+                        ]
+                    ):
                         results.append(
                             {
                                 "name": name,
@@ -332,7 +391,17 @@ def write_results(output, settings, results):
                 "created_at": datetime.now().isoformat(),
                 "model": settings.get("LLM_MODEL"),
                 "agent_profile": settings.get("AGENT_PROFILE"),
+                "agent_id": settings.get("AGENT_ID"),
                 "context_tokens": settings.get("CONTEXT_TOKENS"),
+                "summary": {
+                    "total": len(results),
+                    "passed": sum(bool(row.get("passed")) for row in results),
+                    "mean_score": round(
+                        sum(row["score"] for row in results if row.get("score") is not None)
+                        / max(1, sum(row.get("score") is not None for row in results)),
+                        2,
+                    ),
+                },
                 "results": results,
                 "model_service_memory": memory,
             },
@@ -351,6 +420,18 @@ if __name__ == "__main__":
         default=ROOT / "var/evaluations" / (datetime.now().strftime("%Y%m%d-%H%M%S") + ".json"),
     )
     parser.add_argument("--profile", choices=["general", "knowledge"], default="general")
+    parser.add_argument("--agent", choices=["quote-review"])
+    parser.add_argument(
+        "--quote-case",
+        nargs="+",
+        choices=[
+            "scope-and-revisions",
+            "amount-mismatch",
+            "missing-information",
+            "payment-and-acceptance",
+        ],
+        default=[],
+    )
     parser.add_argument(
         "--demo", action="store_true", help="独立导入五份演示资料，运行十二题及改写题"
     )
@@ -361,9 +442,19 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.case and not args.demo:
         parser.error("--case 必须与 --demo 一起使用")
+    if args.quote_case and not args.agent:
+        parser.error("--quote-case 必须与 --agent quote-review 一起使用")
+    if args.agent and (args.demo or args.case or args.profile != "general"):
+        parser.error("--agent quote-review 不能与 --demo、--case 或非 general profile 同用")
     if args.self_check:
         for fixture in ["local_cases.json", "knowledge_cases.json"]:
             validate_cases(json.loads((ROOT / "tests/fixtures" / fixture).read_text()))
+        quote_cases = json.loads((ROOT / "tests/fixtures/quote_review_cases.json").read_text())
+        validate_quote_review_cases(quote_cases)
+        assert score_quote_review(
+            quote_cases[1], "分项合计14000元，与总价不一致，发送前人工核对报价总价"
+        )["passed"]
+        assert not score_quote_review(quote_cases[1], "报价看起来合理")["passed"]
         package = ROOT / "examples/internal-assistant"
         demo_cases = json.loads((package / "acceptance/questions.json").read_text())["cases"]
         assert len(demo_cases) == 12 and len({case["id"] for case in demo_cases}) == 12
@@ -385,4 +476,15 @@ if __name__ == "__main__":
         assert len(reader.pages) == 60 and "FINAL-6927" in reader.pages[-1].extract_text()
         print("固定验收集与 60 页 PDF 样本自检通过")
     else:
-        sys.exit(0 if evaluate(args.output, args.profile, args.demo, args.case) else 1)
+        sys.exit(
+            0
+            if evaluate(
+                args.output,
+                args.profile,
+                args.demo,
+                args.case,
+                args.agent,
+                args.quote_case,
+            )
+            else 1
+        )
