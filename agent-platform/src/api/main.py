@@ -38,6 +38,7 @@ from src.tools.base import registry
 from src.tools.email import init_email_tool
 from src.tools.file import init_file_tools
 from src.tools.http import init_http_tools
+from src.tools.mcp import close_mcp_tools, init_mcp_tools
 from src.tools.pdf import PDFTool, init_pdf_tool
 from src.tools.rag import KnowledgeBase, get_knowledge_tool, init_rag_tool
 from src.tools.sql import init_sql_tool
@@ -114,6 +115,8 @@ async def lifespan(app: FastAPI):
             from_addr=config.smtp_from,
             use_tls=config.smtp_use_tls,
         )
+    if config.mcp_servers:
+        await init_mcp_tools(config.mcp_servers)
     graph = create_agent_graph(config.llm_base_url, config.llm_model)
     quote_review_graph = create_quote_review_graph(config.llm_base_url, config.llm_model)
     try:
@@ -121,6 +124,7 @@ async def lifespan(app: FastAPI):
     finally:
         graph = None
         quote_review_graph = None
+        await close_mcp_tools()
         sql_tool = registry.get("sql_query")
         if sql_tool:
             await sql_tool.engine.dispose()
@@ -594,6 +598,7 @@ async def runtime_info():
             else settings.llm_model
         ),
         "mode_models": public_mode_models(settings),
+        "mcp_tools": sorted(name for name in registry._tools if name.startswith("mcp_")),
         "context_tokens": settings.context_tokens,
         "output_tokens": settings.output_tokens,
         "agent_profile": settings.agent_profile,
