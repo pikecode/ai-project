@@ -22,6 +22,7 @@ class Config:
     llm_model: str = "qwen3.5:4b"
     llm_api_key: str = "ollama"
     mode_llm_routes: str = ""
+    mcp_servers: str = ""
     context_tokens: int = 16384
     output_tokens: int = 1024
     agent_profile: str = "general"
@@ -139,6 +140,52 @@ def public_mode_models(config: Config | None = None) -> dict[str, str]:
     cfg = config or Config.from_env()
     routes = parse_mode_llm_routes(cfg.mode_llm_routes)
     return {key: str(value.get("model") or cfg.llm_model) for key, value in routes.items()}
+
+
+def parse_mcp_servers(raw: str) -> dict[str, dict]:
+    """解析 MCP_SERVERS 单行 JSON 配置并严格校验只读 stdio 服务声明。"""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("MCP_SERVERS 必须是合法的 JSON 对象") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("MCP_SERVERS 必须是 JSON 对象")
+    servers: dict[str, dict] = {}
+    for name, item in parsed.items():
+        if (
+            not isinstance(name, str)
+            or not name
+            or not all(ch.islower() or ch.isdigit() or ch in {"-", "_"} for ch in name)
+            or len(name) > 32
+            or not (name[0].islower() or name[0].isdigit())
+        ):
+            raise ValueError(f"非法的 MCP 服务名：{name}")
+        if not isinstance(item, dict):
+            raise ValueError(f"MCP 服务 {name} 配置必须是对象")
+        command = item.get("command")
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError(f"MCP 服务 {name} 缺少有效的 command")
+        args = item.get("args", [])
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            raise ValueError(f"MCP 服务 {name} 的 args 必须是字符串列表")
+        allowed_tools = item.get("allowed_tools")
+        if allowed_tools is not None and (
+            not isinstance(allowed_tools, list)
+            or not all(isinstance(tool, str) and tool.strip() for tool in allowed_tools)
+        ):
+            raise ValueError(f"MCP 服务 {name} 的 allowed_tools 必须是字符串列表")
+        timeout = item.get("timeout", 20)
+        if not isinstance(timeout, (int, float)) or not 1 <= timeout <= 60:
+            raise ValueError(f"MCP 服务 {name} 的 timeout 必须在 1 到 60 秒之间")
+        servers[name] = {
+            "command": command.strip(),
+            "args": args,
+            "allowed_tools": set(allowed_tools) if allowed_tools is not None else None,
+            "timeout": float(timeout),
+        }
+    return servers
 
 
 def workspace_path(source: str) -> Path:
