@@ -24,7 +24,7 @@ from src.agent.quote_review import create_quote_review_graph
 from src.agent.skills import get_agent, get_skill, list_modes
 from src.agent.state import AgentState
 from src.api.knowledge import router as knowledge_router
-from src.config import Config, workspace_path
+from src.config import Config, public_mode_models, workspace_path
 from src.models.database import (
     Conversation,
     Message,
@@ -569,7 +569,18 @@ async def extract_pdf(request: PDFExtractRequest):
 
 @app.get("/modes")
 async def modes_info():
-    return list_modes()
+    settings = Config.from_env()
+    routes = public_mode_models(settings)
+    data = list_modes()
+    for skill in data["skills"]:
+        route_key = f"skill:{skill['id']}"
+        skill["model"] = routes.get(route_key, settings.llm_model)
+        skill["routed_model"] = route_key in routes
+    for agent in data["agents"]:
+        route_key = f"agent:{agent['id']}"
+        agent["model"] = routes.get(route_key, settings.llm_model)
+        agent["routed_model"] = route_key in routes
+    return data
 
 
 @app.get("/runtime")
@@ -582,6 +593,7 @@ async def runtime_info():
             if settings.llm_model == "agent-platform-local:stable"
             else settings.llm_model
         ),
+        "mode_models": public_mode_models(settings),
         "context_tokens": settings.context_tokens,
         "output_tokens": settings.output_tokens,
         "agent_profile": settings.agent_profile,

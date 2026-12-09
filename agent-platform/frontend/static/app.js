@@ -104,7 +104,8 @@ function switchSkillMode() {
     currentAgent = nextAgent;
     const banner = document.getElementById('skill-banner');
     banner.hidden = !mode;
-    document.getElementById('mode-description').textContent = mode ? (mode.description || '') : '';
+    const modelHint = mode && mode.routed_model && mode.model ? '（模型：' + mode.model + '）' : '';
+    document.getElementById('mode-description').textContent = mode ? (mode.description || '') + modelHint : '';
     const exampleBtn = document.getElementById('fill-example-btn');
     if (exampleBtn) exampleBtn.hidden = !mode || !mode.example;
     newChat();
