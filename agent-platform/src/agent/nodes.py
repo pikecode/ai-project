@@ -10,7 +10,7 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from src.agent.context import ContextLimitError, fit_messages
-from src.agent.skills import load_skill_context
+from src.agent.skills import get_skill, load_skill_context
 from src.config import Config
 from src.tools.base import registry
 from src.tools.rag import get_knowledge_tool
@@ -161,10 +161,11 @@ def reference_error(answer, messages):
 
 async def plan_node(state, llm, profile="general"):
     prompt, allowed = profile_policy(profile)
+    skill = get_skill(state.skill_id)
     skill_context = load_skill_context(state.skill_id)
-    if skill_context:
+    if skill is not None and skill_context:
         prompt = SYSTEM_PROMPT + skill_context
-        allowed = {"web_search"}
+        allowed = frozenset(skill.allowed_tools)
     schemas = registry.list_tools()
     if allowed is not None:
         schemas = [schema for schema in schemas if schema["function"]["name"] in allowed]
@@ -233,8 +234,9 @@ async def plan_node(state, llm, profile="general"):
 
 async def execute_node(state, profile="general"):
     _, allowed = profile_policy(profile)
-    if state.skill_id:
-        allowed = {"web_search"}
+    skill = get_skill(state.skill_id)
+    if skill is not None:
+        allowed = frozenset(skill.allowed_tools)
     results, messages = [], []
     for call in state.tool_calls:
         name = call["tool"]

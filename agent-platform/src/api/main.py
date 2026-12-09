@@ -7,7 +7,6 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -22,6 +21,7 @@ from src.agent.documents import attachment_context
 from src.agent.graph import create_agent_graph
 from src.agent.nodes import ReferenceValidationError
 from src.agent.quote_review import create_quote_review_graph
+from src.agent.skills import get_agent, get_skill, list_modes
 from src.agent.state import AgentState
 from src.api.knowledge import router as knowledge_router
 from src.config import Config, workspace_path
@@ -55,8 +55,8 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 class ChatRequest(BaseModel):
     knowledge_base: KnowledgeBase = "daily"
-    skill_id: Literal["ai-product-due-diligence"] | None = None
-    agent_id: Literal["quote-review"] | None = None
+    skill_id: str | None = Field(default=None, max_length=64)
+    agent_id: str | None = Field(default=None, max_length=64)
     message: str = Field(min_length=1, max_length=20000)
     conversation_id: UUID | None = None
     retry: bool = False
@@ -174,10 +174,19 @@ async def authenticate(request: Request, call_next):
     return await call_next(request)
 
 
+def validate_mode(skill_id: str | None, agent_id: str | None) -> None:
+    if skill_id and agent_id:
+        raise HTTPException(422, "一次只能选择一种 Skill 或 Agent 模式")
+    try:
+        get_skill(skill_id)
+        get_agent(agent_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 async def prepare_chat(request: ChatRequest, session: AsyncSession):
     """校验会话和附件后才写入消息，两个聊天接口共用。"""
-    if request.skill_id and request.agent_id:
-        raise HTTPException(422, "一次只能选择一种 Skill 或 Agent 模式")
+    validate_mode(request.skill_id, request.agent_id)
     if (request.agent_id and quote_review_graph is None) or (
         not request.agent_id and graph is None
     ):
@@ -424,10 +433,11 @@ async def upload_pdf(file: UploadFile = File(...)):
 async def list_conversations(
     limit: int = Query(default=20, ge=1, le=100),
     knowledge_base: KnowledgeBase = Query(default="daily"),
-    skill_id: Literal["ai-product-due-diligence"] | None = None,
-    agent_id: Literal["quote-review"] | None = None,
+    skill_id: str | None = Query(default=None, max_length=64),
+    agent_id: str | None = Query(default=None, max_length=64),
     session: AsyncSession = Depends(get_session),
 ):
+    validate_mode(skill_id, agent_id)
     statement = select(Conversation).where(
         func.coalesce(Conversation.meta["knowledge_base"].as_string(), "daily") == knowledge_base
     )
@@ -455,10 +465,11 @@ async def list_conversations(
 async def get_messages(
     conversation_id: UUID,
     knowledge_base: KnowledgeBase = Query(default="daily"),
-    skill_id: Literal["ai-product-due-diligence"] | None = None,
-    agent_id: Literal["quote-review"] | None = None,
+    skill_id: str | None = Query(default=None, max_length=64),
+    agent_id: str | None = Query(default=None, max_length=64),
     session: AsyncSession = Depends(get_session),
 ):
+    validate_mode(skill_id, agent_id)
     conversation = await session.get(Conversation, str(conversation_id))
     if (
         conversation is None
@@ -554,6 +565,11 @@ class PDFExtractRequest(BaseModel):
 @app.post("/pdf/extract")
 async def extract_pdf(request: PDFExtractRequest):
     return checked_result(await PDFTool().execute(request.source, max_pages=request.max_pages))
+
+
+@app.get("/modes")
+async def modes_info():
+    return list_modes()
 
 
 @app.get("/runtime")

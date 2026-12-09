@@ -2,6 +2,58 @@ let currentKnowledgeBase = 'daily';
 let currentSkill = null;
 let currentAgent = null;
 let viewRevision = 0;
+let availableModes = {
+    skills: [{
+        id: 'ai-product-due-diligence',
+        type: 'skill',
+        label: 'AI 产品立项尽调 Skill',
+        description: 'Skill 模式加载立项调研流程和参考资料，只开放联网搜索。',
+        example: '评估一个面向自由职业者的 AI 报价工具，目标市场为中国大陆。请调研竞品、付费意愿和主要风险，并设计一周内可执行的验证实验。需要搜索并引用来源。',
+    }],
+    agents: [{
+        id: 'quote-review',
+        type: 'agent',
+        label: 'AI 报价审阅 Agent',
+        description: '专用两阶段 Agent：先拆解报价内容，再审阅范围、付款和风险，不调用外部工具。',
+        example: '客户需求：制作一个 5 页企业官网，包含首页、产品页、关于我们、案例和联系页；客户提供文案，设计和开发由我完成，要求 3 周上线，预算 12000 元，包含“必要修改”。我的报价：UI 设计 3000 元，前端开发 5000 元，后台开发 6000 元，总计 12000 元，工期 3 周，验收后付款。请审阅报价范围、金额和风险，指出应补充的条款。',
+    }],
+};
+function findMode(type, id) {
+    const list = type === 'skill' ? availableModes.skills : type === 'agent' ? availableModes.agents : [];
+    return list.find(item => item.id === id) || null;
+}
+function renderModeOptions() {
+    const selector = document.getElementById('skill-mode');
+    const selected = currentSkill ? 'skill:' + currentSkill : currentAgent ? 'agent:' + currentAgent : '';
+    selector.replaceChildren();
+    const defaultOption = document.createElement('option');
+    defaultOption.value = '';
+    defaultOption.textContent = '普通助手';
+    selector.appendChild(defaultOption);
+    for (const skill of availableModes.skills) {
+        const option = document.createElement('option');
+        option.value = 'skill:' + skill.id;
+        option.textContent = skill.label || skill.id;
+        selector.appendChild(option);
+    }
+    for (const agent of availableModes.agents) {
+        const option = document.createElement('option');
+        option.value = 'agent:' + agent.id;
+        option.textContent = agent.label || agent.id;
+        selector.appendChild(option);
+    }
+    selector.value = selected;
+}
+async function loadModes() {
+    try {
+        const data = await responseJSON(await fetch('/api/modes'));
+        if (!Array.isArray(data.skills) || !Array.isArray(data.agents)) return;
+        availableModes = {skills: data.skills, agents: data.agents};
+        renderModeOptions();
+    } catch (err) {
+        // 保留默认模式选项，不阻塞基础聊天功能。
+    }
+}
 function libraryURL(path, library = currentKnowledgeBase) {
     return library === 'daily' ? path : path + '?knowledge_base=' + library;
 }
@@ -43,26 +95,25 @@ function switchSkillMode() {
         return;
     }
     const [type, id] = selector.value.split(':', 2);
-    const nextSkill = type === 'skill' && id === 'ai-product-due-diligence' ? id : null;
-    const nextAgent = type === 'agent' && id === 'quote-review' ? id : null;
-    if (selector.value && !nextSkill && !nextAgent) return;
+    const mode = selector.value ? findMode(type, id) : null;
+    const nextSkill = mode && type === 'skill' ? mode.id : null;
+    const nextAgent = mode && type === 'agent' ? mode.id : null;
+    if (selector.value && !mode) return;
     if (nextSkill === currentSkill && nextAgent === currentAgent) return;
     currentSkill = nextSkill;
     currentAgent = nextAgent;
     const banner = document.getElementById('skill-banner');
-    banner.hidden = !currentSkill && !currentAgent;
-    document.getElementById('mode-description').textContent = currentSkill
-        ? 'Skill 模式加载立项调研流程和参考资料，只开放联网搜索。'
-        : currentAgent
-            ? '专用两阶段 Agent：先拆解报价内容，再审阅范围、付款和风险，不调用外部工具。'
-            : '';
+    banner.hidden = !mode;
+    document.getElementById('mode-description').textContent = mode ? (mode.description || '') : '';
+    const exampleBtn = document.getElementById('fill-example-btn');
+    if (exampleBtn) exampleBtn.hidden = !mode || !mode.example;
     newChat();
 }
 function fillSkillExample() {
-    document.getElementById('message').value = currentAgent
-        ? '客户需求：制作一个 5 页企业官网，包含首页、产品页、关于我们、案例和联系页；客户提供文案，设计和开发由我完成，要求 3 周上线，预算 12000 元，包含“必要修改”。我的报价：UI 设计 3000 元，前端开发 5000 元，后台开发 6000 元，总计 12000 元，工期 3 周，验收后付款。请审阅报价范围、金额和风险，指出应补充的条款。'
-        : '评估一个面向自由职业者的 AI 报价工具，目标市场为中国大陆。请调研竞品、付费意愿和主要风险，并设计一周内可执行的验证实验。需要搜索并引用来源。';
-    document.getElementById('message').focus();
+    const mode = currentSkill ? findMode('skill', currentSkill) : currentAgent ? findMode('agent', currentAgent) : null;
+    if (!mode || !mode.example) return;
+    document.getElementById('message').value = mode.example;
+    if (typeof document.getElementById('message').focus === 'function') document.getElementById('message').focus();
 }
 let currentConversationId = null;
 let isStreaming = false;
@@ -333,6 +384,7 @@ document.getElementById('message').addEventListener('keydown', event => {
 });
 loadConversations();
 loadRuntime();
+loadModes();
 
 function switchTab(tab) {
     document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));

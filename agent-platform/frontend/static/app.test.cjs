@@ -26,7 +26,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -350,4 +350,44 @@ test('late knowledge source list cannot overwrite another library', async () => 
     release({ok: true, json: async () => ({sources: [{source_id: 'KB-1111111111111111', metadata: {title: '日常机密'}, preview: 'secret', chars: 6}]})});
     await pending;
     assert.equal(document.getElementById('knowledge-sources').textContent, '当前知识库暂无资料。');
+});
+
+test('modes are loaded dynamically and drive selector, description and example', async () => {
+    const {api, context, document} = setup();
+    context.fetch = async url => {
+        if (url === '/api/modes') {
+            return {
+                ok: true,
+                json: async () => ({
+                    skills: [{
+                        id: 'project-research',
+                        type: 'skill',
+                        label: '项目调研 Skill',
+                        description: '按调研流程评估项目想法。',
+                        example: '调研一个自动对账工具',
+                    }],
+                    agents: [{
+                        id: 'quote-review',
+                        type: 'agent',
+                        label: 'AI 报价审阅 Agent',
+                        description: '审阅报价单',
+                        example: '审阅我的报价',
+                    }],
+                }),
+            };
+        }
+        return {ok: true, json: async () => []};
+    };
+    await api.loadModes();
+    const selector = document.getElementById('skill-mode');
+    assert.deepEqual(
+        selector.children.map(option => option.value),
+        ['', 'skill:project-research', 'agent:quote-review']
+    );
+    selector.value = 'skill:project-research';
+    api.switchSkillMode();
+    assert.equal(vm.runInContext('currentSkill', context), 'project-research');
+    assert.equal(document.getElementById('mode-description').textContent, '按调研流程评估项目想法。');
+    api.fillSkillExample();
+    assert.equal(document.getElementById('message').value, '调研一个自动对账工具');
 });

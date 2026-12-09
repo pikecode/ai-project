@@ -167,6 +167,7 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 		{"GET", "/knowledge/sources"},
 		{"GET", "/knowledge/sources/KB-1234567890abcdef"},
 		{"DELETE", "/knowledge/sources/KB-1234567890abcdef"},
+		{"GET", "/modes"},
 	} {
 		r := httptest.NewRequest(route.method, "/api"+route.path, strings.NewReader("{}"))
 		w := httptest.NewRecorder()
