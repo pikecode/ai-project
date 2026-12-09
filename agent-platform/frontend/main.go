@@ -52,25 +52,32 @@ func newHandler(target *url.URL, token, username, password string) http.Handler 
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		method := ""
+		var allowed []string
 		switch r.URL.Path {
 		case "/api/chat", "/api/chat/stream", "/api/chat/upload", "/api/knowledge/add", "/api/knowledge/search", "/api/knowledge/preview", "/api/knowledge/import":
-			method = http.MethodPost
-		case "/api/conversations", "/api/knowledge/stats", "/api/runtime":
-			method = http.MethodGet
+			allowed = []string{http.MethodPost}
+		case "/api/conversations", "/api/knowledge/stats", "/api/knowledge/sources", "/api/runtime":
+			allowed = []string{http.MethodGet}
 		default:
-			if strings.HasPrefix(r.URL.Path, "/api/knowledge/sources/") {
-				method = http.MethodGet
+			if rest, ok := strings.CutPrefix(r.URL.Path, "/api/knowledge/sources/"); ok && rest != "" && !strings.Contains(rest, "/") {
+				allowed = []string{http.MethodGet, http.MethodDelete}
 			} else if strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/messages") {
-				method = http.MethodGet
+				allowed = []string{http.MethodGet}
 			}
 		}
-		if method == "" {
+		if len(allowed) == 0 {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != method {
-			w.Header().Set("Allow", method)
+		methodAllowed := false
+		for _, method := range allowed {
+			if r.Method == method {
+				methodAllowed = true
+				break
+			}
+		}
+		if !methodAllowed {
+			w.Header().Set("Allow", strings.Join(allowed, ", "))
 			http.Error(w, `{"detail":"Method not allowed"}`, http.StatusMethodNotAllowed)
 			return
 		}

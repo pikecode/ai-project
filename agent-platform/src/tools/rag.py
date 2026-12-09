@@ -78,16 +78,21 @@ class RAGTool(BaseTool):
                 isinstance(doc, str) for doc in documents
             ):
                 raise ValueError("Invalid knowledge documents")
-            if (
-                vectors.ndim != 2
-                or len(vectors) != len(documents)
-                or not np.isfinite(vectors).all()
-            ):
-                raise ValueError("Invalid knowledge vectors")
-            index = faiss.IndexFlatIP(vectors.shape[1])
-            index.add(vectors)
-            self.index, self.documents = index, documents
-            self.metadata = metadata
+            if not documents:
+                if data["vectors"] != []:
+                    raise ValueError("Invalid knowledge vectors")
+                self.index, self.documents, self.metadata = None, [], []
+            else:
+                if (
+                    vectors.ndim != 2
+                    or len(vectors) != len(documents)
+                    or not np.isfinite(vectors).all()
+                ):
+                    raise ValueError("Invalid knowledge vectors")
+                index = faiss.IndexFlatIP(vectors.shape[1])
+                index.add(vectors)
+                self.index, self.documents = index, documents
+                self.metadata = metadata
         elif self.index_path.exists() or self.docs_path.exists():
             if not self.index_path.exists() or not self.docs_path.exists():
                 raise ValueError(
@@ -132,6 +137,79 @@ class RAGTool(BaseTool):
                 if source["source_id"] == source_id:
                     return source
             return None
+
+    def list_sources(self):
+        with self._lock:
+            self._load_index()
+            items = []
+            for index in range(len(self.documents) - 1, -1, -1):
+                source = self._source(index)
+                original = source["original_content"]
+                items.append(
+                    {
+                        "source_id": source["source_id"],
+                        "metadata": source["metadata"],
+                        "preview": original[:160],
+                        "chars": len(original),
+                    }
+                )
+            return items
+
+    def _save_store(self, documents, metadata, vectors):
+        payload = {
+            "documents": documents,
+            "metadata": metadata,
+            "vectors": vectors,
+        }
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.data_dir, delete=False
+            ) as target:
+                temp_path = Path(target.name)
+                json.dump(payload, target, ensure_ascii=False, allow_nan=False)
+                target.flush()
+                os.fsync(target.fileno())
+            os.replace(temp_path, self.store_path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+    def delete_source(self, source_id: str):
+        try:
+            with self._lock:
+                self._load_index()
+                keep = [
+                    index
+                    for index in range(len(self.documents))
+                    if self._source(index)["source_id"] != source_id
+                ]
+                deleted = len(self.documents) - len(keep)
+                if deleted == 0:
+                    return {"success": False, "not_found": True, "error": "Source not found"}
+                updated_docs = [self.documents[index] for index in keep]
+                updated_meta = [self.metadata[index] for index in keep]
+                if keep:
+                    all_vectors = self.index.reconstruct_n(0, self.index.ntotal)
+                    kept_vectors = np.asarray(all_vectors[keep], dtype=np.float32)
+                    index = faiss.IndexFlatIP(kept_vectors.shape[1])
+                    index.add(kept_vectors)
+                    vector_payload = kept_vectors.tolist()
+                else:
+                    index = None
+                    vector_payload = []
+                self._save_store(updated_docs, updated_meta, vector_payload)
+                self.index = index
+                self.documents = updated_docs
+                self.metadata = updated_meta
+                return {
+                    "success": True,
+                    "deleted": deleted,
+                    "total_documents": len(updated_docs),
+                }
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
 
     def stats(self):
         with self._lock:
@@ -244,27 +322,14 @@ class RAGTool(BaseTool):
                 )
                 index.add(vectors)
                 updated = self.documents + documents
-                payload = {
-                    "documents": updated,
-                    "metadata": self.metadata + metadata,
-                    "vectors": index.reconstruct_n(0, index.ntotal).tolist(),
-                }
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-                temp_path = None
-                try:
-                    with tempfile.NamedTemporaryFile(
-                        mode="w", encoding="utf-8", dir=self.data_dir, delete=False
-                    ) as target:
-                        temp_path = Path(target.name)
-                        json.dump(payload, target, ensure_ascii=False, allow_nan=False)
-                        target.flush()
-                        os.fsync(target.fileno())
-                    os.replace(temp_path, self.store_path)
-                finally:
-                    if temp_path is not None:
-                        temp_path.unlink(missing_ok=True)
+                updated_meta = self.metadata + metadata
+                self._save_store(
+                    updated,
+                    updated_meta,
+                    index.reconstruct_n(0, index.ntotal).tolist(),
+                )
                 self.index, self.documents = index, updated
-                self.metadata = self.metadata + metadata
+                self.metadata = updated_meta
                 return {"success": True, "added": len(documents), "total": len(updated)}
         except Exception as exc:
             return {"success": False, "error": str(exc)}

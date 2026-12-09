@@ -204,3 +204,72 @@ async def test_mixed_pdf_warns_about_pages_without_text_before_confirmation(clie
     assert response.status_code == 200
     assert "1 页未提取到文字" in response.json()["payload"]["warnings"][0]
     assert (await client.get("/knowledge/stats")).json()["total_documents"] == 0
+
+
+async def test_list_and_delete_knowledge_sources_and_reload_empty_store(client):
+    from src.tools.rag import get_knowledge_tool
+
+    daily = get_knowledge_tool("daily")
+    test_lib = get_knowledge_tool("test")
+    daily.model = Embedding()
+    test_lib.model = Embedding()
+
+    first_preview = (
+        await client.post(
+            "/knowledge/preview",
+            files={"file": ("policy-v1.md", "# 差旅制度\n版本：1.0\n\n旧版报销标准。".encode())},
+        )
+    ).json()
+    second_preview = (
+        await client.post(
+            "/knowledge/preview",
+            files={"file": ("policy-v2.md", "# 差旅制度\n版本：2.0\n\n新版报销标准。".encode())},
+        )
+    ).json()
+    test_preview = (
+        await client.post(
+            "/knowledge/preview?knowledge_base=test",
+            files={"file": ("demo.md", "# 演示资料\n版本：1.0\n\n测试库内容。".encode())},
+        )
+    ).json()
+    assert (await client.post("/knowledge/import", json=first_preview)).status_code == 200
+    assert (await client.post("/knowledge/import", json=second_preview)).status_code == 200
+    assert (
+        await client.post("/knowledge/import?knowledge_base=test", json=test_preview)
+    ).status_code == 200
+
+    daily_list = (await client.get("/knowledge/sources")).json()
+    test_list = (await client.get("/knowledge/sources?knowledge_base=test")).json()
+    assert daily_list["total_documents"] == 2
+    assert [item["metadata"]["version"] for item in daily_list["sources"]] == ["2.0", "1.0"]
+    assert test_list["total_documents"] == 1
+
+    old_id = daily_list["sources"][1]["source_id"]
+    new_id = daily_list["sources"][0]["source_id"]
+    test_id = test_list["sources"][0]["source_id"]
+
+    # 校验无效标识与跨库隔离。
+    assert (await client.delete("/knowledge/sources/invalid")).status_code == 400
+    assert (await client.delete(f"/knowledge/sources/{test_id}")).status_code == 404
+
+    deleted = await client.delete(f"/knowledge/sources/{old_id}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] == 1
+    assert deleted.json()["total_documents"] == 1
+    assert (await client.get(f"/knowledge/sources/{old_id}")).status_code == 404
+    assert (await client.get(f"/knowledge/sources/{new_id}")).status_code == 200
+
+    # 新实例重载落盘文件后保持一致。
+    reloaded = RAGTool()
+    assert [item["source_id"] for item in reloaded.list_sources()] == [new_id]
+
+    # 删除最后一条资料后，空库可正常重载、检索与再次导入。
+    assert (await client.delete(f"/knowledge/sources/{new_id}")).status_code == 200
+    assert (await client.get("/knowledge/sources")).json()["sources"] == []
+    empty_reloaded = RAGTool()
+    assert empty_reloaded.stats() == {"total_documents": 0}
+    assert (await empty_reloaded.execute("报销"))["results"] == []
+    assert (await client.post("/knowledge/import", json=second_preview)).json()["added"] == 1
+    assert (await client.get("/knowledge/sources?knowledge_base=test")).json()[
+        "total_documents"
+    ] == 1

@@ -88,6 +88,16 @@
                     <div class="knowledge-actions"><button onclick="addKnowledge()">加入知识库</button></div>
                     <div id="knowledge-status" role="status"></div>
                 </details>
+                <section class="sources-section" aria-labelledby="sources-heading">
+                    <div class="sources-header">
+                        <h3 id="sources-heading">已入库资料</h3>
+                        <button type="button" class="secondary-btn" onclick="loadKnowledgeSources()">刷新列表</button>
+                    </div>
+                    <div id="knowledge-sources-status" class="help-text" role="status" aria-live="polite"></div>
+                    <div class="search-results" id="knowledge-sources">
+                        <div style="color: #888;">正在读取已入库资料…</div>
+                    </div>
+                </section>
                 <h3 style="margin-top: 2rem;">检索资料</h3>
                 <div class="knowledge-search">
                     <input type="text" id="knowledge-query" aria-label="知识库查询" placeholder="输入要查找的内容…" style="flex:1">

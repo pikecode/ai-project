@@ -180,6 +180,19 @@ async def confirm_import(
     return result
 
 
+@router.get("/sources")
+async def list_sources(knowledge_base: KnowledgeBase = Query(default="daily")):
+    try:
+        items = await asyncio.to_thread(knowledge(knowledge_base).list_sources)
+    except Exception as exc:
+        raise HTTPException(503, "暂时无法读取知识库资料列表，请检查知识库服务") from exc
+    return {
+        "knowledge_base": knowledge_base,
+        "total_documents": len(items),
+        "sources": items,
+    }
+
+
 @router.get("/sources/{source_id}")
 async def source_content(source_id: str, knowledge_base: KnowledgeBase = Query(default="daily")):
     if not re.fullmatch(r"KB-[a-f0-9]{16}", source_id):
@@ -191,3 +204,15 @@ async def source_content(source_id: str, knowledge_base: KnowledgeBase = Query(d
     if source is None:
         raise HTTPException(404, "当前知识库中没有这条引用，可能来自其他知识库或资料已不可用")
     return source
+
+
+@router.delete("/sources/{source_id}")
+async def delete_source(source_id: str, knowledge_base: KnowledgeBase = Query(default="daily")):
+    if not re.fullmatch(r"KB-[a-f0-9]{16}", source_id):
+        raise HTTPException(400, "资料引用标识无效")
+    result = await asyncio.to_thread(knowledge(knowledge_base).delete_source, source_id)
+    if result.get("not_found"):
+        raise HTTPException(404, "当前知识库中没有这条资料，可能已被删除或属于其他知识库")
+    if not result.get("success"):
+        raise HTTPException(503, "删除未完成，请检查知识库服务后重试")
+    return {"source_id": source_id, **result}

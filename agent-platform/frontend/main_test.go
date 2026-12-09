@@ -162,14 +162,35 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 	target, _ := url.Parse(backend.URL)
 	handler := newHandler(target, "", "", "")
 	for _, route := range []struct{ method, path string }{
-		{"POST", "/knowledge/preview"}, {"POST", "/knowledge/import"}, {"GET", "/knowledge/sources/KB-1234567890abcdef"},
+		{"POST", "/knowledge/preview"},
+		{"POST", "/knowledge/import"},
+		{"GET", "/knowledge/sources"},
+		{"GET", "/knowledge/sources/KB-1234567890abcdef"},
+		{"DELETE", "/knowledge/sources/KB-1234567890abcdef"},
 	} {
 		r := httptest.NewRequest(route.method, "/api"+route.path, strings.NewReader("{}"))
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		if w.Code != 200 || !strings.Contains(w.Body.String(), route.path) {
-			t.Fatalf("route failed: %s %d", route.path, w.Code)
+			t.Fatalf("route failed: %s %s %d", route.method, route.path, w.Code)
 		}
+	}
+	disallowed := httptest.NewRecorder()
+	handler.ServeHTTP(disallowed, httptest.NewRequest("POST", "/api/knowledge/sources/KB-1234567890abcdef", nil))
+	if disallowed.Code != 405 || disallowed.Header().Get("Allow") != "GET, DELETE" {
+		t.Fatalf("unexpected method handling: %d %q", disallowed.Code, disallowed.Header().Get("Allow"))
+	}
+	nested := httptest.NewRecorder()
+	handler.ServeHTTP(nested, httptest.NewRequest("DELETE", "/api/knowledge/sources/KB-1234567890abcdef/extra", nil))
+	if nested.Code != 404 {
+		t.Fatalf("nested source path should be 404, got %d", nested.Code)
+	}
+	crossOriginDelete := httptest.NewRequest("DELETE", "/api/knowledge/sources/KB-1234567890abcdef", nil)
+	crossOriginDelete.Header.Set("Origin", "https://other.example")
+	crossRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(crossRecorder, crossOriginDelete)
+	if crossRecorder.Code != 403 {
+		t.Fatalf("cross-origin delete accepted: %d", crossRecorder.Code)
 	}
 	for _, route := range []struct {
 		path     string
