@@ -242,7 +242,12 @@ def supervise(nonce):
         handle = (logs / f"{name}.log").open("a")
         handles.append(handle)
         child = subprocess.Popen(
-            command, cwd=cwd, env=child_env, stdout=handle, stderr=subprocess.STDOUT
+            command,
+            cwd=cwd,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
         )
         children.append(child)
         return child
@@ -316,6 +321,7 @@ def start():
     child = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "run", "--nonce", nonce],
         cwd=ROOT,
+        stdin=subprocess.DEVNULL,
         stdout=log,
         stderr=subprocess.STDOUT,
         start_new_session=True,

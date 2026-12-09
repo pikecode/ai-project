@@ -88,3 +88,24 @@ def test_backup_includes_both_knowledge_libraries(manager):
     backup = local.backup()
     assert (backup / "knowledge/rag_store.json").read_text(encoding="utf-8") == "日常资料"
     assert (backup / "knowledge/test/rag_store.json").read_text(encoding="utf-8") == "测试资料"
+
+
+def test_start_detaches_stdin_from_supervisor(manager, monkeypatch):
+    (manager / ".env.local").write_text("API_TOKEN=test\n", encoding="utf-8")
+    captured = {}
+
+    class DummyChild:
+        pid = 4242
+
+        def poll(self):
+            return None
+
+    def fake_popen(*args, **kwargs):
+        captured.update(kwargs)
+        return DummyChild()
+
+    monkeypatch.setattr(local.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(local.time, "sleep", lambda _: None)
+    local.start()
+    assert captured["stdin"] is local.subprocess.DEVNULL
+    assert captured["start_new_session"] is True
