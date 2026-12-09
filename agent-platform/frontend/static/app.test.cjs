@@ -391,3 +391,43 @@ test('modes are loaded dynamically and drive selector, description and example',
     api.fillSkillExample();
     assert.equal(document.getElementById('message').value, '调研一个自动对账工具');
 });
+
+test('assistant message renders collapsible trace panel with retrieval hits', async () => {
+    const {api, context, document} = setup();
+    document.getElementById('message').value = '查制度';
+    const trace = {
+        model: 'qwen3.5:4b',
+        routed_model: false,
+        mode: 'profile:general',
+        knowledge_base: 'daily',
+        duration_ms: 1250,
+        steps: 2,
+        agent_steps: [],
+        tools: [{
+            tool: 'knowledge_search',
+            success: true,
+            hits: [{
+                source_id: 'KB-1234567890abcdef',
+                vector_score: 0.82,
+                lexical_score: 3.15,
+                excerpted: true,
+            }],
+        }],
+    };
+    context.fetch = async url => {
+        if (url.startsWith('/api/conversations')) return {ok: true, json: async () => []};
+        return {
+            ok: true,
+            body: stream('data: ' + JSON.stringify({type: 'done', response: '结论', conversation_id: 'c1', trace}) + '\n\n'),
+        };
+    };
+    await api.send();
+    const assistantBubble = document.getElementById('chat').children[1];
+    const details = assistantBubble.children.find(child => child.className === 'trace-panel');
+    assert.ok(details);
+    assert.match(details.children[0].textContent, /qwen3\.5:4b.*1\.3s.*2 步.*1 次工具/);
+    const toolRow = details.children[1].children[1];
+    assert.match(toolRow.children[0].textContent, /knowledge_search/);
+    assert.equal(toolRow.children[1].children[0].textContent, 'KB-1234567890abcdef');
+    assert.match(toolRow.children[1].children[1].textContent, /向量 0\.82.*词法 3\.15/);
+});

@@ -5,6 +5,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -24,7 +25,7 @@ from src.agent.quote_review import create_quote_review_graph
 from src.agent.skills import get_agent, get_skill, list_modes
 from src.agent.state import AgentState
 from src.api.knowledge import router as knowledge_router
-from src.config import Config, public_mode_models, workspace_path
+from src.config import Config, public_mode_models, resolve_llm_target, workspace_path
 from src.models.database import (
     Conversation,
     Message,
@@ -77,6 +78,7 @@ class ChatResponse(BaseModel):
     response: str
     steps: int
     tools_used: list[str]
+    trace: dict | None = None
 
 
 class ConversationResponse(BaseModel):
@@ -290,13 +292,87 @@ async def prepare_chat(request: ChatRequest, session: AsyncSession):
     )
 
 
+def summarize_tool_trace(records: list[dict]) -> list[dict]:
+    """提取可观测工具调用摘要，省略大段正文并保留检索得分明细。"""
+    summary = []
+    for record in records:
+        item = {
+            "tool": record.get("tool"),
+            "success": bool(record.get("success")),
+        }
+        if record.get("error"):
+            item["error"] = str(record["error"])[:200]
+        result = record.get("result")
+        if record.get("tool") == "knowledge_search" and isinstance(result, dict):
+            hits = []
+            for hit in result.get("results", []):
+                if not isinstance(hit, dict) or not hit.get("source_id"):
+                    continue
+                hits.append(
+                    {
+                        "source_id": hit["source_id"],
+                        "score": round(float(hit.get("score", 0.0)), 4),
+                        "vector_score": round(float(hit.get("vector_score", 0.0)), 4),
+                        "lexical_score": round(float(hit.get("lexical_score", 0.0)), 4),
+                        "excerpted": bool(hit.get("excerpted")),
+                    }
+                )
+            item["hits"] = hits
+        summary.append(item)
+    return summary
+
+
+def build_chat_trace(
+    state: AgentState,
+    *,
+    steps: int,
+    duration_ms: int,
+    tools: list[dict],
+    agent_steps: list[str],
+    warnings: list[str],
+) -> dict:
+    """生成单轮对话脱敏执行 Trace，绝不包含 API Key 或敏感配置。"""
+    settings = Config.from_env()
+    try:
+        target = resolve_llm_target(
+            settings,
+            skill_id=state.skill_id,
+            agent_id=state.agent_id,
+            profile=settings.agent_profile,
+        )
+        model_name = target.model
+        routed_model = target.routed
+    except ValueError:
+        model_name = settings.llm_model
+        routed_model = False
+
+    mode = (
+        f"agent:{state.agent_id}"
+        if state.agent_id
+        else f"skill:{state.skill_id}" if state.skill_id else f"profile:{settings.agent_profile}"
+    )
+    return {
+        "model": model_name,
+        "routed_model": routed_model,
+        "mode": mode,
+        "knowledge_base": state.knowledge_base,
+        "duration_ms": duration_ms,
+        "steps": steps,
+        "agent_steps": agent_steps,
+        "warnings": list(dict.fromkeys(warnings)),
+        "tools": summarize_tool_trace(tools),
+    }
+
+
 async def run_chat(conversation_id, state, initial_results, session):
     """按节点输出事件，完成持久化后才发送 done。"""
+    started = time.perf_counter()
     yield {
         "type": "thinking",
         "conversation_id": conversation_id,
         "knowledge_base": state.knowledge_base,
     }
+    collected_warnings = list(state.warnings)
     for warning in state.warnings:
         yield {"type": "warning", "content": warning}
     tools = list(initial_results)
@@ -304,6 +380,7 @@ async def run_chat(conversation_id, state, initial_results, session):
         yield {"type": "tool_result", "results": initial_results}
     final_answer = None
     steps = 0
+    agent_steps: list[str] = []
     active_graph = quote_review_graph if state.agent_id == "quote-review" else graph
     try:
         async with asyncio.timeout(180):
@@ -315,8 +392,10 @@ async def run_chat(conversation_id, state, initial_results, session):
                         continue
                     steps = data.get("current_step", steps)
                     if data.get("agent_step"):
+                        agent_steps.append(str(data["agent_step"]))
                         yield {"type": "agent_step", "content": data["agent_step"]}
                     for warning in data.get("warnings", []):
+                        collected_warnings.append(str(warning))
                         yield {"type": "warning", "content": warning}
                     if data.get("tool_calls"):
                         if any(
@@ -343,8 +422,21 @@ async def run_chat(conversation_id, state, initial_results, session):
                         yield {"type": "message", "content": final_answer}
         if final_answer is None:
             raise RuntimeError("Agent stopped without a final answer")
+        trace = build_chat_trace(
+            state,
+            steps=steps,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            tools=tools,
+            agent_steps=agent_steps,
+            warnings=collected_warnings,
+        )
         await save_message(
-            session, conversation_id, "assistant", final_answer, tool_results={"results": tools}
+            session,
+            conversation_id,
+            "assistant",
+            final_answer,
+            tool_results={"results": tools},
+            meta={"trace": trace},
         )
     except asyncio.CancelledError:
         await session.rollback()
@@ -369,6 +461,7 @@ async def run_chat(conversation_id, state, initial_results, session):
         "response": final_answer,
         "steps": steps,
         "tools_used": list(dict.fromkeys(r["tool"] for r in tools if r.get("tool"))),
+        "trace": trace,
     }
 
 
@@ -496,6 +589,7 @@ async def get_messages(
             "created_at": m.created_at.isoformat(),
             "tool_calls": m.tool_calls,
             "tool_results": m.tool_results,
+            "trace": (m.meta or {}).get("trace"),
         }
         for m in result.scalars()
     ]
