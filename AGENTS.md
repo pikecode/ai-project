@@ -4,12 +4,13 @@
 
 主要应用位于 `agent-platform/`：
 
-- `src/agent/`：LangGraph 智能体状态、节点与执行图。
-- `src/api/`：FastAPI 接口和流式响应；`src/models/`：数据库访问。
-- `src/tools/`：SQL、邮件、文件、检索等工具；优先复用已有实现。
-- `frontend/main.go`：Go 前端，页面模板与处理逻辑位于同一入口。
-- `scripts/schema.sql`：数据库结构；`docs/`：部署文档。
-- `data/`、`uploads/`、`frontend/uploads/`：运行数据与上传文件，避免作为源码提交。
+- `src/agent/`：LangGraph 智能体状态、节点、声明式 Skill/Agent 模式注册表、上下文预算与执行图。
+- `src/api/`：FastAPI 接口、知识库预览/导入/列表/删除接口和流式响应；`src/models/`：数据库访问。
+- `src/tools/`：SQL、邮件、文件、混合检索（BM25 + FAISS）、只读 MCP 客户端等工具；优先复用已有实现。
+- `skills/`：声明式本地 Skill 目录（含 `SKILL.md` 与可选 `skill.json`）。
+- `frontend/`：Go 反向代理（`main.go`）及嵌入静态资源（`templates/index.html`、`static/app.js`、`static/style.css`）。
+- `scripts/`：本地运行时管理（`local.py`）、自动化验收（`evaluate.py`）与数据库脚本；`docs/`：部署、验收与结对教程文档。
+- `var/`、`backups/`、`data/`、`uploads/`、`frontend/uploads/`：本地运行数据、备份与上传文件，禁止作为源码提交。
 
 ## 构建、测试与本地开发
 
@@ -26,13 +27,18 @@ API 文档位于 `http://localhost:8000/docs`；启动脚本标示前端端口�
 
 ## 编码风格与命名
 
-Python 使用四空格缩进、`snake_case` 函数与模块名、`PascalCase` 类名。Black 和 Ruff 均配置为 100 字符行宽、Python 3.11 目标版本。提交前运行 `black --check src` 和 `ruff check src`；需要格式化时运行 `black src`。Go 使用 `gofmt -w frontend/main.go`，沿用现有命名与 JSON 字段约定。新增文档和注释使用中文，文件保存为 UTF-8，无 BOM。
+Python 使用四空格缩进、`snake_case` 函数与模块名、`PascalCase` 类名。Black 和 Ruff 均配置为 100 字符行宽、Python 3.11 目标版本。提交前运行 `black --check src tests scripts` 和 `ruff check src tests scripts`；需要格式化时运行 `black src tests scripts`。Go 使用 `gofmt -w frontend/main.go frontend/main_test.go`，沿用现有命名与 JSON 字段约定。新增文档和注释使用中文，文件保存为 UTF-8，无 BOM。
 
 保持修改范围最小；遵循 KISS、YAGNI、SOLID、DRY，复用已有模块边界，避免为假设需求添加抽象。
 
 ## 测试规范
 
-开发依赖包含 pytest 和 pytest-asyncio，目前未发现测试文件或覆盖率门槛。新增 Python 测试建议放在 `tests/test_<模块>.py`，测试函数命名为 `test_<行为>`，运行 `pytest`。异步测试使用 pytest-asyncio；覆盖成功、失败和边界路径。Go 测试使用 `*_test.go`，在 `frontend/` 执行 `go test ./...`。外部模型、邮件和 HTTP 调用优先模拟，避免真实发送或依赖在线服务。
+仓库已建立 Python、Go 和前端 JS 三层回归测试：
+
+- Python 测试位于 `tests/test_<模块>.py`，测试函数命名为 `test_<行为>`，使用 `pytest` 与 `pytest-asyncio`（在 `agent-platform/` 下运行 `.venv/bin/pytest`）；覆盖成功、失败与边界路径。
+- Go 测试位于 `frontend/*_test.go`，执行 `go test -race ./...` 与 `go vet ./...`。
+- 前端 JS 测试位于 `frontend/static/app.test.cjs`，执行 `node --test static/app.test.cjs`。
+- 外部模型、邮件、HTTP 与外部 MCP 服务在单元测试中优先模拟或使用本地 Stub，避免真实发送或依赖在线服务。
 
 ## 提交与合并请求
 
