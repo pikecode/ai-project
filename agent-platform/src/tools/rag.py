@@ -379,7 +379,18 @@ class RAGTool(BaseTool):
             fused = fuse_rankings(vector_map, lexical_map)[:limit]
             return [passages[i] for i, _ in fused]
 
-    def add_documents(self, documents: list[str], metadata=None, deduplicate=False):
+    def count_by_filename(self, filename: str) -> int:
+        with self._lock:
+            self._load_index()
+            return sum(1 for item in self.metadata if item.get("filename") == filename)
+
+    def add_documents(
+        self,
+        documents: list[str],
+        metadata=None,
+        deduplicate=False,
+        replace_filename: str | None = None,
+    ):
         try:
             if (
                 not documents
@@ -396,8 +407,23 @@ class RAGTool(BaseTool):
                 raise ValueError("Invalid knowledge metadata")
             with self._lock:
                 self._load_index()
+                if replace_filename:
+                    keep = [
+                        index
+                        for index, item in enumerate(self.metadata)
+                        if item.get("filename") != replace_filename
+                    ]
+                    replaced = len(self.documents) - len(keep)
+                    base_docs = [self.documents[index] for index in keep]
+                    base_meta = [self.metadata[index] for index in keep]
+                else:
+                    keep = list(range(len(self.documents)))
+                    replaced = 0
+                    base_docs = list(self.documents)
+                    base_meta = list(self.metadata)
+
                 if deduplicate:
-                    seen = set(self.documents)
+                    seen = set(base_docs)
                     entries = []
                     for document, info in zip(documents, metadata):
                         if document not in seen:
@@ -405,26 +431,63 @@ class RAGTool(BaseTool):
                             seen.add(document)
                     documents = [entry[0] for entry in entries]
                     metadata = [entry[1] for entry in entries]
-                    if not documents:
-                        return {"success": True, "added": 0, "total": len(self.documents)}
-                self._load_model()
-                vectors = self.model.encode(documents, normalize_embeddings=True).astype(np.float32)
-                index = (
-                    faiss.clone_index(self.index)
-                    if self.index is not None
-                    else faiss.IndexFlatIP(vectors.shape[1])
+                    if not documents and replaced == 0:
+                        return {
+                            "success": True,
+                            "added": 0,
+                            "replaced": 0,
+                            "total": len(self.documents),
+                        }
+
+                # 先计算新向量再重构索引并原子落盘，失败时原知识库保持不变。
+                new_vectors = None
+                if documents:
+                    self._load_model()
+                    new_vectors = self.model.encode(documents, normalize_embeddings=True).astype(
+                        np.float32
+                    )
+
+                if replace_filename:
+                    if keep and self.index is not None:
+                        all_vectors = self.index.reconstruct_n(0, self.index.ntotal)
+                        kept_vectors = np.asarray(all_vectors[keep], dtype=np.float32)
+                        index = faiss.IndexFlatIP(kept_vectors.shape[1])
+                        index.add(kept_vectors)
+                    else:
+                        index = (
+                            faiss.IndexFlatIP(new_vectors.shape[1])
+                            if new_vectors is not None
+                            else None
+                        )
+                else:
+                    index = (
+                        faiss.clone_index(self.index)
+                        if self.index is not None
+                        else (
+                            faiss.IndexFlatIP(new_vectors.shape[1])
+                            if new_vectors is not None
+                            else None
+                        )
+                    )
+
+                if new_vectors is not None and index is not None:
+                    index.add(new_vectors)
+                updated = base_docs + documents
+                updated_meta = base_meta + metadata
+                vector_payload = (
+                    index.reconstruct_n(0, index.ntotal).tolist()
+                    if index is not None and index.ntotal > 0
+                    else []
                 )
-                index.add(vectors)
-                updated = self.documents + documents
-                updated_meta = self.metadata + metadata
-                self._save_store(
-                    updated,
-                    updated_meta,
-                    index.reconstruct_n(0, index.ntotal).tolist(),
-                )
+                self._save_store(updated, updated_meta, vector_payload)
                 self.index, self.documents = index, updated
                 self.metadata = updated_meta
-                return {"success": True, "added": len(documents), "total": len(updated)}
+                return {
+                    "success": True,
+                    "added": len(documents),
+                    "replaced": replaced,
+                    "total": len(updated),
+                }
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 

@@ -273,3 +273,86 @@ async def test_list_and_delete_knowledge_sources_and_reload_empty_store(client):
     assert (await client.get("/knowledge/sources?knowledge_base=test")).json()[
         "total_documents"
     ] == 1
+
+
+async def test_import_can_atomically_replace_same_filename_without_touching_others(client):
+    from src.tools.rag import get_knowledge_tool
+
+    daily = get_knowledge_tool("daily")
+    test_lib = get_knowledge_tool("test")
+    daily.model = Embedding()
+    test_lib.model = Embedding()
+
+    other_preview = (
+        await client.post(
+            "/knowledge/preview",
+            files={"file": ("other.md", "# 其他制度\n版本：1.0\n\n保留内容。".encode())},
+        )
+    ).json()
+    v1_preview = (
+        await client.post(
+            "/knowledge/preview",
+            files={"file": ("travel.md", "# 差旅制度\n版本：1.0\n\n旧版 400 元标准。".encode())},
+        )
+    ).json()
+    test_same_name = (
+        await client.post(
+            "/knowledge/preview?knowledge_base=test",
+            files={"file": ("travel.md", "# 差旅制度\n版本：1.0\n\n测试库同名文件。".encode())},
+        )
+    ).json()
+    assert v1_preview["payload"]["existing_parts"] == 0
+    assert (await client.post("/knowledge/import", json=other_preview)).status_code == 200
+    assert (await client.post("/knowledge/import", json=v1_preview)).status_code == 200
+    assert (
+        await client.post("/knowledge/import?knowledge_base=test", json=test_same_name)
+    ).status_code == 200
+
+    # 新版预览会提示当前库已有同名旧版片段数。
+    v2_preview = (
+        await client.post(
+            "/knowledge/preview",
+            files={"file": ("travel.md", "# 差旅制度\n版本：2.0\n\n新版 600 元标准。".encode())},
+        )
+    ).json()
+    assert v2_preview["payload"]["existing_parts"] == 1
+
+    # 勾选原子替换后：仅替换日常库同名旧版，保留其他文件及测试库同名文件。
+    replaced = await client.post(
+        "/knowledge/import",
+        json={**v2_preview, "replace_existing": True},
+    )
+    assert replaced.status_code == 200
+    assert replaced.json()["added"] == 1
+    assert replaced.json()["replaced"] == 1
+    assert replaced.json()["total"] == 2
+
+    daily_sources = (await client.get("/knowledge/sources")).json()["sources"]
+    versions = {item["metadata"]["filename"]: item["metadata"]["version"] for item in daily_sources}
+    assert versions == {"travel.md": "2.0", "other.md": "1.0"}
+    assert (await client.get("/knowledge/sources?knowledge_base=test")).json()[
+        "total_documents"
+    ] == 1
+
+    # 编码失败时原子性保护：旧资料完好无损。
+    class BrokenEmbedding:
+        def encode(self, texts, **kwargs):
+            raise RuntimeError("embedding offline")
+
+    daily.model = BrokenEmbedding()
+    v3_preview = (
+        await client.post(
+            "/knowledge/preview",
+            files={"file": ("travel.md", "# 差旅制度\n版本：3.0\n\n新版 800 元标准。".encode())},
+        )
+    ).json()
+    failed = await client.post(
+        "/knowledge/import",
+        json={**v3_preview, "replace_existing": True},
+    )
+    assert failed.status_code == 503
+    after_fail = (await client.get("/knowledge/sources")).json()["sources"]
+    assert {item["metadata"]["filename"]: item["metadata"]["version"] for item in after_fail} == {
+        "travel.md": "2.0",
+        "other.md": "1.0",
+    }

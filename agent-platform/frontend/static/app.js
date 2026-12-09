@@ -78,6 +78,7 @@ function switchKnowledgeBase() {
     closeSource();
     invalidateKnowledgePreview();
     pendingDeleteSourceId = null;
+    document.getElementById('knowledge-replace').checked = false;
     for (const id of ['message', 'knowledge-docs', 'knowledge-query', 'knowledge-title', 'knowledge-version', 'knowledge-file', 'fileInput']) document.getElementById(id).value = '';
     for (const id of ['search-results', 'knowledge-status', 'knowledge-sources-status', 'context-warning']) document.getElementById(id).textContent = '';
     const banner = document.getElementById('library-banner');
@@ -540,7 +541,8 @@ async function previewKnowledge() {
         knowledgePreview = data;
         const parts = data.payload.parts;
         const meta = parts[0].metadata;
-        document.getElementById('knowledge-preview-meta').textContent = meta.filename + ' · 版本 ' + meta.version + ' · ' + parts.length + ' 个片段' + ((data.payload.warnings || []).length ? '。注意：' + data.payload.warnings.join('；') : '');
+        const existingNotice = data.payload.existing_parts ? ' · 当前库已有同名旧版 ' + data.payload.existing_parts + ' 个片段' : '';
+        document.getElementById('knowledge-preview-meta').textContent = meta.filename + ' · 版本 ' + meta.version + ' · ' + parts.length + ' 个片段' + existingNotice + ((data.payload.warnings || []).length ? '。注意：' + data.payload.warnings.join('；') : '');
         document.getElementById('knowledge-preview-text').textContent = parts.map(p => p.content).join('\n\n────────\n\n');
         document.getElementById('preview-heading').textContent = '待导入内容';
         document.getElementById('knowledge-preview-panel').hidden = false;
@@ -563,15 +565,20 @@ async function importKnowledge() {
     document.getElementById('knowledge-import-btn').disabled = true;
     document.getElementById('knowledge-preview-btn').disabled = true;
     status.textContent = '正在导入，请稍候…';
-    for (const id of ['knowledge-file', 'knowledge-title', 'knowledge-version']) document.getElementById(id).disabled = true;
+    const replaceExisting = Boolean(document.getElementById('knowledge-replace').checked);
+    const requestBody = replaceExisting
+        ? {payload: preview.payload, signature: preview.signature, replace_existing: true}
+        : {payload: preview.payload, signature: preview.signature};
+    for (const id of ['knowledge-file', 'knowledge-title', 'knowledge-version', 'knowledge-replace']) document.getElementById(id).disabled = true;
     try {
         const data = await responseJSON(await fetch(libraryURL('/api/knowledge/import'), {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(preview)
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(requestBody)
         }));
         if (revision === knowledgeRevision) {
             knowledgePreview = null;
             document.getElementById('preview-heading').textContent = data.added ? '已导入内容' : '已存在的资料';
-            status.textContent = data.added ? '已导入 ' + data.added + ' 个片段，可以开始提问并点击引用核对原文。' : '相同内容已存在，未重复导入。';
+            const replacedText = data.replaced ? '，已替换旧版 ' + data.replaced + ' 个片段' : '';
+            status.textContent = data.added ? '已导入 ' + data.added + ' 个片段' + replacedText + '，可以开始提问并点击引用核对原文。' : '相同内容已存在，未重复导入。';
         }
         await loadKnowledgeStats();
         await loadKnowledgeSources();
@@ -582,7 +589,7 @@ async function importKnowledge() {
         }
     } finally {
         knowledgeBusy = false;
-        for (const id of ['knowledge-file', 'knowledge-title', 'knowledge-version']) document.getElementById(id).disabled = false;
+        for (const id of ['knowledge-file', 'knowledge-title', 'knowledge-version', 'knowledge-replace']) document.getElementById(id).disabled = false;
         document.getElementById('knowledge-preview-btn').disabled = false;
     }
 }
