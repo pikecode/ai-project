@@ -123,7 +123,76 @@ let selectedFileUrl = null;
 let activeController = null;
 let lastAttempt = null;
 
-function addMessage(text, role, meta = '') {
+function formatDuration(ms) {
+    if (typeof ms !== 'number' || Number.isNaN(ms)) return '';
+    return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : ms + 'ms';
+}
+
+function appendTracePanel(element, trace) {
+    if (!trace || typeof trace !== 'object') return;
+    const details = document.createElement('details');
+    details.className = 'trace-panel';
+    const summary = document.createElement('summary');
+    const toolCount = Array.isArray(trace.tools) ? trace.tools.length : 0;
+    const parts = [
+        '执行详情',
+        trace.model || '',
+        formatDuration(trace.duration_ms),
+        trace.steps ? trace.steps + ' 步' : '',
+        toolCount ? toolCount + ' 次工具' : '未调用工具',
+    ].filter(Boolean);
+    summary.textContent = parts.join(' · ');
+    details.appendChild(summary);
+
+    const body = document.createElement('div');
+    body.className = 'trace-body';
+
+    const metaLine = document.createElement('div');
+    metaLine.className = 'trace-row';
+    metaLine.textContent = [
+        '模式：' + (trace.mode || 'default'),
+        '知识库：' + (trace.knowledge_base === 'test' ? '测试库' : '日常库'),
+        trace.routed_model ? '模型路由：独立配置' : '模型路由：默认',
+    ].join(' · ');
+    body.appendChild(metaLine);
+
+    if (Array.isArray(trace.agent_steps) && trace.agent_steps.length) {
+        const stageLine = document.createElement('div');
+        stageLine.className = 'trace-row';
+        stageLine.textContent = '阶段：' + trace.agent_steps.join(' → ');
+        body.appendChild(stageLine);
+    }
+
+    if (Array.isArray(trace.tools) && trace.tools.length) {
+        for (const tool of trace.tools) {
+            const row = document.createElement('div');
+            row.className = 'trace-row';
+            const statusText = tool.success ? '成功' : '失败';
+            const label = document.createElement('span');
+            label.textContent = '工具 ' + (tool.tool || 'unknown') + '（' + statusText + (tool.error ? '：' + tool.error : '') + '）';
+            row.appendChild(label);
+            if (Array.isArray(tool.hits) && tool.hits.length) {
+                for (const hit of tool.hits) {
+                    const hitRow = document.createElement('div');
+                    hitRow.className = 'trace-hit';
+                    hitRow.appendChild(citationButton(hit.source_id));
+                    const scores = document.createElement('span');
+                    scores.textContent = ' 向量 ' + Number(hit.vector_score || 0).toFixed(2)
+                        + ' · 词法 ' + Number(hit.lexical_score || 0).toFixed(2)
+                        + (hit.excerpted ? ' · 片段' : '');
+                    hitRow.appendChild(scores);
+                    row.appendChild(hitRow);
+                }
+            }
+            body.appendChild(row);
+        }
+    }
+
+    details.appendChild(body);
+    element.appendChild(details);
+}
+
+function addMessage(text, role, meta = '', trace = null) {
     const div = document.createElement('div');
     div.className = 'message ' + role;
     if (role === "assistant") renderCitations(div, text);
@@ -134,14 +203,16 @@ function addMessage(text, role, meta = '') {
         detail.textContent = meta;
         div.appendChild(detail);
     }
+    if (role === 'assistant' && trace) appendTracePanel(div, trace);
     const chat = document.getElementById('chat');
     chat.appendChild(div);
     chat.scrollTop = chat.scrollHeight;
     return div;
 }
 
-function updateMessage(element, text) {
+function updateMessage(element, text, trace = null) {
     renderCitations(element, text);
+    if (trace) appendTracePanel(element, trace);
     const chat = document.getElementById('chat');
     chat.scrollTop = chat.scrollHeight;
 }
@@ -185,7 +256,7 @@ async function loadConversation(id) {
     try {
         const messages = await responseJSON(await fetch(modeURL(libraryURL('/api/conversations/' + encodeURIComponent(id) + '/messages'))));
         if (revision !== viewRevision) return;
-        messages.forEach(m => addMessage(m.content, m.role, m.attachment ? '附件：PDF' : ''));
+        messages.forEach(m => addMessage(m.content, m.role, m.attachment ? '附件：PDF' : '', m.trace || null));
         await loadConversations();
     } catch (err) {
         if (revision !== viewRevision) return;
@@ -340,7 +411,7 @@ async function send(retry = false) {
             if (event.type === 'error') throw new Error(event.content);
             if (event.type === 'done') {
                 completed = true;
-                updateMessage(attempt.assistant, event.response);
+                updateMessage(attempt.assistant, event.response, event.trace || null);
                 taskStatus('已完成');
             }
         });

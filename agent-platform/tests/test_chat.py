@@ -213,3 +213,57 @@ async def test_reference_failure_is_explicit_and_does_not_save_answer(client, mo
     async with database._async_session_maker() as session:
         messages = (await session.execute(select(database.Message))).scalars().all()
         assert [message.role for message in messages] == ["user"]
+
+
+async def test_chat_returns_and_persists_desensitized_trace_with_retrieval_scores(
+    client, monkeypatch
+):
+    class RetrievalGraph:
+        async def astream(self, state, **kwargs):
+            yield {
+                "execute": {
+                    "current_step": 1,
+                    "tool_results": [
+                        {
+                            "tool": "knowledge_search",
+                            "success": True,
+                            "result": {
+                                "success": True,
+                                "results": [
+                                    {
+                                        "source_id": "KB-1234567890abcdef",
+                                        "content": "正文很长不应原样复制到 trace",
+                                        "score": 0.0328,
+                                        "vector_score": 0.81,
+                                        "lexical_score": 4.2,
+                                        "excerpted": True,
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                }
+            }
+            yield {
+                "plan": {
+                    "current_step": 2,
+                    "final_answer": "审批人为财务经理 [KB-1234567890abcdef]",
+                }
+            }
+
+    monkeypatch.setattr(main, "graph", RetrievalGraph())
+    resp = await client.post("/chat", json={"message": "谁审批？"})
+    assert resp.status_code == 200
+    body = resp.json()
+    trace = body["trace"]
+    assert trace["steps"] == 2
+    assert trace["knowledge_base"] == "daily"
+    assert isinstance(trace["duration_ms"], int) and trace["duration_ms"] >= 0
+    assert trace["tools"][0]["tool"] == "knowledge_search"
+    hit = trace["tools"][0]["hits"][0]
+    assert hit["source_id"] == "KB-1234567890abcdef"
+    assert hit["vector_score"] == 0.81 and hit["lexical_score"] == 4.2
+    assert "正文很长不应原样复制到 trace" not in json.dumps(trace, ensure_ascii=False)
+
+    history = (await client.get(f"/conversations/{body['conversation_id']}/messages")).json()
+    assert history[1]["trace"]["tools"][0]["hits"][0]["source_id"] == "KB-1234567890abcdef"

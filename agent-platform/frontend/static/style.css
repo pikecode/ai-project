@@ -268,3 +268,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .secondary-btn:hover { background: #38404c; }
 .danger-btn { background: #8c2323; color: #fff; }
 .danger-btn:hover { background: #a82b2b; }
+.trace-panel { margin-top: .75rem; padding-top: .5rem; border-top: 1px solid #444; font-size: .8rem; color: #b6c2cf; }
+.trace-panel summary { cursor: pointer; color: #9cb8d8; user-select: none; }
+.trace-body { margin-top: .45rem; display: flex; flex-direction: column; gap: .35rem; }
+.trace-row { line-height: 1.5; }
+.trace-hit { margin: .25rem 0 0 .75rem; display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
