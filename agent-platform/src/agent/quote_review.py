@@ -6,6 +6,7 @@ from langgraph.graph import END, StateGraph
 from src.agent.context import ContextLimitError, fit_messages
 from src.agent.nodes import create_llm
 from src.agent.state import AgentState
+from src.config import Config, resolve_llm_target
 
 EXTRACT_PROMPT = """你是报价审阅 Agent 的分析阶段。只从用户提供的内容中提取：
 项目目标、交付项、数量或工时、金额、工期、付款节点、修改范围、前置条件和未说明事项。
@@ -21,7 +22,19 @@ REVIEW_PROMPT = """你是面向自由职业者的报价审阅 Agent。基于原�
 
 
 def create_quote_review_graph(base_url="http://localhost:11434/v1", model="qwen3.5:4b"):
-    llm = create_llm(base_url, model)
+    target = resolve_llm_target(
+        Config.from_env(), base_url=base_url, model=model, agent_id="quote-review"
+    )
+    llm = (
+        create_llm(
+            target.base_url,
+            target.model,
+            api_key=target.api_key,
+            output_tokens=target.output_tokens,
+        )
+        if target.routed
+        else create_llm(target.base_url, target.model)
+    )
 
     async def extract(state: AgentState):
         messages, removed = fit_messages(

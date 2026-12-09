@@ -22,15 +22,21 @@ SYSTEM_PROMPT = """你是一个可以调用工具的中文助手。
 只根据提供的文档片段作答，不要把片段检索当成已阅读全文。"""
 
 
-def create_llm(base_url="http://localhost:11434/v1", model="qwen3.5:4b"):
+def create_llm(
+    base_url="http://localhost:11434/v1",
+    model="qwen3.5:4b",
+    api_key=None,
+    output_tokens=None,
+):
+    cfg = Config.from_env()
     return ChatOpenAI(
         model=model,
         base_url=base_url,
-        api_key="ollama",
+        api_key=api_key or cfg.llm_api_key or "ollama",
         timeout=120,
         max_retries=0,
         temperature=0.1,
-        max_tokens=Config.from_env().output_tokens,
+        max_tokens=output_tokens or cfg.output_tokens,
     )
 
 

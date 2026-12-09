@@ -1,14 +1,27 @@
 """应用配置。"""
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
+
+
+@dataclass(frozen=True)
+class LLMTarget:
+    base_url: str
+    model: str
+    api_key: str = "ollama"
+    output_tokens: int = 1024
+    routed: bool = False
 
 
 @dataclass(frozen=True)
 class Config:
     llm_base_url: str = "http://localhost:11434/v1"
     llm_model: str = "qwen3.5:4b"
+    llm_api_key: str = "ollama"
+    mode_llm_routes: str = ""
     context_tokens: int = 16384
     output_tokens: int = 1024
     agent_profile: str = "general"
@@ -37,6 +50,95 @@ class Config:
                 value = int(value)
             values[name] = value
         return cls(**values)
+
+
+def parse_mode_llm_routes(raw: str) -> dict[str, dict]:
+    """解析 MODE_LLM_ROUTES 单行 JSON 配置并校验结构。"""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("MODE_LLM_ROUTES 必须是合法的 JSON 对象") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("MODE_LLM_ROUTES 必须是 JSON 对象")
+    routes: dict[str, dict] = {}
+    for key, value in parsed.items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(value, dict):
+            raise ValueError("MODE_LLM_ROUTES 每一项都必须是对象配置")
+        if "base_url" in value:
+            scheme = urlsplit(str(value["base_url"])).scheme
+            if scheme not in {"http", "https"}:
+                raise ValueError(f"模型路由 {key} 的 base_url 仅支持 http/https")
+        if "model" in value and (not isinstance(value["model"], str) or not value["model"].strip()):
+            raise ValueError(f"模型路由 {key} 的 model 必须是非空字符串")
+        if "output_tokens" in value and (
+            not isinstance(value["output_tokens"], int) or value["output_tokens"] < 128
+        ):
+            raise ValueError(f"模型路由 {key} 的 output_tokens 必须是不小于 128 的整数")
+        routes[key.strip()] = value
+    return routes
+
+
+def resolve_llm_target(
+    config: Config | None = None,
+    *,
+    base_url: str | None = None,
+    model: str | None = None,
+    skill_id: str | None = None,
+    agent_id: str | None = None,
+    profile: str | None = None,
+) -> LLMTarget:
+    """按 agent > skill > profile > 默认配置解析目标模型，不向外泄露密钥。"""
+    cfg = config or Config.from_env()
+    routes = parse_mode_llm_routes(cfg.mode_llm_routes)
+    candidates = []
+    if agent_id:
+        candidates.append(f"agent:{agent_id}")
+    if skill_id:
+        candidates.append(f"skill:{skill_id}")
+    candidates.append(f"profile:{profile or cfg.agent_profile}")
+
+    matched = None
+    for key in candidates:
+        if key in routes:
+            matched = routes[key]
+            break
+
+    default_base = base_url or cfg.llm_base_url
+    default_model = model or cfg.llm_model
+    default_key = cfg.llm_api_key or "ollama"
+    if matched is None:
+        return LLMTarget(
+            base_url=default_base,
+            model=default_model,
+            api_key=default_key,
+            output_tokens=cfg.output_tokens,
+            routed=False,
+        )
+
+    api_key = default_key
+    if matched.get("api_key_env"):
+        api_key = os.getenv(str(matched["api_key_env"]), "").strip()
+        if not api_key:
+            raise ValueError(f"模型路由引用的环境变量 {matched['api_key_env']} 未设置")
+    elif "api_key" in matched and matched["api_key"]:
+        api_key = str(matched["api_key"])
+
+    return LLMTarget(
+        base_url=str(matched.get("base_url") or default_base),
+        model=str(matched.get("model") or default_model),
+        api_key=api_key,
+        output_tokens=int(matched.get("output_tokens") or cfg.output_tokens),
+        routed=True,
+    )
+
+
+def public_mode_models(config: Config | None = None) -> dict[str, str]:
+    """返回脱敏后的模式到模型名映射，绝不包含 API Key 或敏感 URL。"""
+    cfg = config or Config.from_env()
+    routes = parse_mode_llm_routes(cfg.mode_llm_routes)
+    return {key: str(value.get("model") or cfg.llm_model) for key, value in routes.items()}
 
 
 def workspace_path(source: str) -> Path:
