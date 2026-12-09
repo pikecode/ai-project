@@ -254,3 +254,5 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .library-control select { color: #eee; background: #242424; border: 1px solid #555; border-radius: 6px; padding: .5rem; font: inherit; }
 .library-banner { padding: .5rem 1rem; font-size: .9rem; color: #adc6e8; background: #142135; }
 .library-banner.test { color: #ffe0a3; background: #3b2b12; }
+.skill-banner { padding: .65rem 1rem; color: #c7b8ff; background: #241d38; font-size: .9rem; }
+.skill-banner button { margin-left: .75rem; }

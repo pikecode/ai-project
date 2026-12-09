@@ -75,9 +75,10 @@ python3 -m venv .venv
 (cd frontend && node --test static/app.test.cjs)
 .venv/bin/python scripts/evaluate.py --self-check
 .venv/bin/python scripts/evaluate.py
+.venv/bin/python scripts/evaluate.py --agent quote-review
 ```
 
-真实验收读取固定任务集 `tests/fixtures/local_cases.json`，自动启动临时数据库和附件目录，不向正式知识库写测试资料；结果记录答案、工具、事件耗时和模型服务内存。耗时是单轮观测，不代表稳定延迟或跨模型排名。
+真实验收读取固定任务集，自动启动临时数据库和附件目录，不向正式知识库写测试资料；结果记录答案、工具、事件耗时和模型服务内存。报价审阅 Agent 使用合成场景 `tests/fixtures/quote_review_cases.json` 和逐项检查清单评分；该评分是关键词代理指标，需人工复核语义，后续应以脱敏真实报价替换合成样例。耗时是单轮观测，不代表稳定延迟或跨模型排名。
 
 参见 [部署、迁移与回退](docs/DEPLOYMENT.md)、[本地稳定版验收](docs/LOCAL_STABLE_ACCEPTANCE.md)。
 
@@ -92,3 +93,7 @@ python3 -m venv .venv
 ## 结对学习教程
 
 从简单Python阅读逐步学习工具调用、Skill任务规范与MCP外部工具接入，见[教程路线](docs/tutorials/README.md)。包含首课练习、个人学习记录和可用于指导其他学习者的课程模板；后续课程随实践补齐。
+
+## Agent Skill 体验
+
+聊天页的“运行模式”可切换普通助手、“AI 产品立项尽调 Skill”和“AI 报价审阅 Agent”。Skill 模式从 `skills/ai-product-due-diligence/` 加载指令、参考资料和报告模板，由通用 LangGraph Agent 调用只读联网搜索工具；报价审阅则运行独立两阶段图，先拆解报价，再审阅范围、付款和风险。不同模式的会话分开保存。点击“填入体验问题”即可开始。

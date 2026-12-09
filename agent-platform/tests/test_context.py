@@ -31,6 +31,13 @@ def test_current_question_is_never_silently_truncated(monkeypatch):
         fit_messages([HumanMessage(content="过长" * 3000)])
 
 
+def test_extra_prompt_bytes_reduces_input_budget(monkeypatch):
+    monkeypatch.setattr(registry, "_tools", {})
+    monkeypatch.setenv("CONTEXT_TOKENS", "4096")
+    with pytest.raises(ContextLimitError):
+        fit_messages([HumanMessage(content="简短问题")], extra_prompt_bytes=3000, tools=[])
+
+
 async def test_long_document_retrieval_can_select_last_page(monkeypatch):
     class Retriever:
         def select_passages(self, query, passages):

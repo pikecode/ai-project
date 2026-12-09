@@ -1,7 +1,16 @@
 let currentKnowledgeBase = 'daily';
+let currentSkill = null;
+let currentAgent = null;
 let viewRevision = 0;
 function libraryURL(path, library = currentKnowledgeBase) {
     return library === 'daily' ? path : path + '?knowledge_base=' + library;
+}
+function modeURL(path) {
+    const params = new URLSearchParams();
+    if (currentSkill) params.set('skill_id', currentSkill);
+    if (currentAgent) params.set('agent_id', currentAgent);
+    const query = params.toString();
+    return query ? path + (path.includes('?') ? '&' : '?') + query : path;
 }
 function switchKnowledgeBase() {
     const selector = document.getElementById('knowledge-base');
@@ -23,6 +32,35 @@ function switchKnowledgeBase() {
     banner.className = 'library-banner ' + next;
     newChat();
     loadKnowledgeStats();
+}
+function switchSkillMode() {
+    const selector = document.getElementById('skill-mode');
+    if (isStreaming || isUploading || knowledgeBusy) {
+        selector.value = currentSkill ? 'skill:' + currentSkill : currentAgent ? 'agent:' + currentAgent : '';
+        taskStatus('请等待当前任务完成后切换 Agent 模式。');
+        return;
+    }
+    const [type, id] = selector.value.split(':', 2);
+    const nextSkill = type === 'skill' && id === 'ai-product-due-diligence' ? id : null;
+    const nextAgent = type === 'agent' && id === 'quote-review' ? id : null;
+    if (selector.value && !nextSkill && !nextAgent) return;
+    if (nextSkill === currentSkill && nextAgent === currentAgent) return;
+    currentSkill = nextSkill;
+    currentAgent = nextAgent;
+    const banner = document.getElementById('skill-banner');
+    banner.hidden = !currentSkill && !currentAgent;
+    document.getElementById('mode-description').textContent = currentSkill
+        ? 'Skill 模式加载立项调研流程和参考资料，只开放联网搜索。'
+        : currentAgent
+            ? '专用两阶段 Agent：先拆解报价内容，再审阅范围、付款和风险，不调用外部工具。'
+            : '';
+    newChat();
+}
+function fillSkillExample() {
+    document.getElementById('message').value = currentAgent
+        ? '客户需求：制作一个 5 页企业官网，包含首页、产品页、关于我们、案例和联系页；客户提供文案，设计和开发由我完成，要求 3 周上线，预算 12000 元，包含“必要修改”。我的报价：UI 设计 3000 元，前端开发 5000 元，后台开发 6000 元，总计 12000 元，工期 3 周，验收后付款。请审阅报价范围、金额和风险，指出应补充的条款。'
+        : '评估一个面向自由职业者的 AI 报价工具，目标市场为中国大陆。请调研竞品、付费意愿和主要风险，并设计一周内可执行的验证实验。需要搜索并引用来源。';
+    document.getElementById('message').focus();
 }
 let currentConversationId = null;
 let isStreaming = false;
@@ -65,7 +103,7 @@ async function responseJSON(response) {
 async function loadConversations() {
     const revision = viewRevision;
     try {
-        const conversations = await responseJSON(await fetch(libraryURL('/api/conversations')));
+        const conversations = await responseJSON(await fetch(modeURL(libraryURL('/api/conversations'))));
         if (revision !== viewRevision) return;
         const container = document.getElementById('conversations');
         container.replaceChildren();
@@ -91,7 +129,7 @@ async function loadConversation(id) {
     document.getElementById('selected-file').textContent = '';
     document.getElementById('chat').replaceChildren();
     try {
-        const messages = await responseJSON(await fetch(libraryURL('/api/conversations/' + encodeURIComponent(id) + '/messages')));
+        const messages = await responseJSON(await fetch(modeURL(libraryURL('/api/conversations/' + encodeURIComponent(id) + '/messages'))));
         if (revision !== viewRevision) return;
         messages.forEach(m => addMessage(m.content, m.role, m.attachment ? '附件：PDF' : ''));
         await loadConversations();
@@ -221,7 +259,7 @@ async function send(retry = false) {
     try {
         const response = await fetch('/api/chat/stream', {
             method: 'POST', headers: {'Content-Type': 'application/json'}, signal: activeController.signal,
-            body: JSON.stringify({knowledge_base: currentKnowledgeBase, message: text, conversation_id: currentConversationId,
+            body: JSON.stringify({knowledge_base: currentKnowledgeBase, skill_id: currentSkill, agent_id: currentAgent, message: text, conversation_id: currentConversationId,
                 attachment: attempt.attachment, retry: retry && attempt.accepted})
         });
         if (!response.ok) {
@@ -235,6 +273,7 @@ async function send(retry = false) {
                 attempt.accepted = true;
             }
             if (event.type === 'thinking') taskStatus('模型正在处理…');
+            if (event.type === 'agent_step') taskStatus(event.content);
             if (event.type === 'warning') showWarning(event.content);
             if (event.type === 'message') updateMessage(attempt.assistant, event.content);
             if (event.type === 'tool_call') {

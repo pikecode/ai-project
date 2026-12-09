@@ -22,8 +22,18 @@
         </header>
         <div class="library-control"><label for="knowledge-base">当前知识库</label>
             <select id="knowledge-base" onchange="switchKnowledgeBase()"><option value="daily">日常知识库</option><option value="test">测试知识库</option></select>
+            <label for="skill-mode">运行模式</label>
+            <select id="skill-mode" onchange="switchSkillMode()">
+                <option value="">普通助手</option>
+                <option value="skill:ai-product-due-diligence">AI 产品立项尽调 Skill</option>
+                <option value="agent:quote-review">AI 报价审阅 Agent</option>
+            </select>
         </div>
         <div id="library-banner" class="library-banner daily" role="status">日常知识库：仅检索本库资料。</div>
+        <div id="skill-banner" class="skill-banner" role="status" hidden>
+            <span id="mode-description">Skill 模式会加载项目调研流程与参考模板，并仅开放联网搜索工具。</span>
+            <button type="button" onclick="fillSkillExample()">填入体验问题</button>
+        </div>
         <div class="tabs">
             <div class="tab active" onclick="switchTab('chat')">对话</div>
             <div class="tab" onclick="switchTab('knowledge')">知识库</div>

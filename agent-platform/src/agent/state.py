@@ -15,6 +15,10 @@ class AgentState(BaseModel):
 
     messages: Annotated[Sequence[BaseMessage], add_messages]
     knowledge_base: KnowledgeBase = "daily"
+    skill_id: str | None = None
+    agent_id: str | None = None
+    review_notes: str | None = None
+    agent_step: str | None = None
     warnings: list[str] = Field(default_factory=list)
     current_step: int = Field(default=0, description="Current execution step")
     max_steps: int = Field(default=10, description="Maximum steps allowed")

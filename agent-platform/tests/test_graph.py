@@ -2,7 +2,9 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from src.agent import graph as graph_module
+from src.agent.context import ContextLimitError
 from src.agent.nodes import execute_node, plan_node
+from src.agent.quote_review import create_quote_review_graph
 from src.agent.state import AgentState
 from src.tools.base import BaseTool, registry
 
@@ -33,6 +35,19 @@ class SampleTool(BaseTool):
 
     async def execute(self, value):
         return {"success": True, "rows": [{"value": value}]}
+
+
+class WebSearchTestTool(BaseTool):
+    name = "web_search"
+    description = "search"
+    parameters = {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    }
+
+    async def execute(self, query):
+        return {"success": True}
 
 
 async def test_real_graph_calls_native_tool_then_answers(monkeypatch):
@@ -66,6 +81,105 @@ async def test_final_answer_does_not_execute_tool_node(monkeypatch):
     assert result["final_answer"] == "你好"
     assert result["tool_results"] == []
     assert len(result["messages"]) == 2
+
+
+async def test_skill_loads_instructions_and_limits_tools_to_web_search(monkeypatch):
+    monkeypatch.setattr(
+        registry, "_tools", {"weather": SampleTool(), "web_search": WebSearchTestTool()}
+    )
+    llm = FakeLLM([AIMessage(content="已按 Skill 完成")])
+    result = await plan_node(
+        AgentState(
+            messages=[HumanMessage(content="评估项目")], skill_id="ai-product-due-diligence"
+        ),
+        llm,
+    )
+    assert result["final_answer"] == "已按 Skill 完成"
+    assert [tool["function"]["name"] for tool in llm.schemas] == ["web_search"]
+    system_prompt = llm.messages[0][0].content
+    assert "AI 产品立项尽调" in system_prompt
+    assert "最小验证实验" in system_prompt
+
+
+async def test_skill_mode_under_knowledge_profile_avoids_conflicting_prompt(monkeypatch):
+    monkeypatch.setattr(
+        registry, "_tools", {"weather": SampleTool(), "web_search": WebSearchTestTool()}
+    )
+    llm = FakeLLM([AIMessage(content="已完成外部调研结论")])
+    result = await plan_node(
+        AgentState(
+            messages=[HumanMessage(content="评估产品")], skill_id="ai-product-due-diligence"
+        ),
+        llm,
+        profile="knowledge",
+    )
+    assert result["final_answer"] == "已完成外部调研结论"
+    assert [tool["function"]["name"] for tool in llm.schemas] == ["web_search"]
+    system_prompt = llm.messages[0][0].content
+    assert "AI 产品立项尽调" in system_prompt
+    assert "内部流程与资料问答助手" not in system_prompt
+
+
+async def test_skill_mode_counts_skill_prompt_against_context_budget(monkeypatch):
+    monkeypatch.setattr(registry, "_tools", {"web_search": WebSearchTestTool()})
+    monkeypatch.setenv("CONTEXT_TOKENS", "4096")
+    llm = FakeLLM([AIMessage(content="不会执行")])
+    with pytest.raises(ContextLimitError):
+        await plan_node(
+            AgentState(
+                messages=[HumanMessage(content="评估项目")],
+                skill_id="ai-product-due-diligence",
+            ),
+            llm,
+        )
+
+
+async def test_quote_review_agent_runs_two_distinct_stages(monkeypatch):
+    llm = FakeLLM(
+        [
+            AIMessage(content="范围：5 页官网；付款：验收后；缺少修改次数。"),
+            AIMessage(content="建议明确修改次数，并将付款拆成阶段节点。"),
+        ]
+    )
+    monkeypatch.setattr("src.agent.quote_review.create_llm", lambda *args: llm)
+    workflow = create_quote_review_graph()
+    result = await workflow.ainvoke(
+        AgentState(messages=[HumanMessage(content="审阅我的报价")], agent_id="quote-review")
+    )
+    assert result["review_notes"].startswith("范围：")
+    assert result["final_answer"] == "建议明确修改次数，并将付款拆成阶段节点。"
+    assert result["current_step"] == 2
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [AIMessage(content="拆解截断", response_metadata={"finish_reason": "length"})],
+        [
+            AIMessage(content="拆解完成"),
+            AIMessage(content="审阅截断", response_metadata={"finish_reason": "length"}),
+        ],
+    ],
+)
+async def test_quote_review_rejects_truncated_model_output(monkeypatch, replies):
+    llm = FakeLLM(replies)
+    monkeypatch.setattr("src.agent.quote_review.create_llm", lambda *args: llm)
+    workflow = create_quote_review_graph()
+    with pytest.raises(ContextLimitError):
+        await workflow.ainvoke(
+            AgentState(messages=[HumanMessage(content="审阅我的报价")], agent_id="quote-review")
+        )
+
+
+async def test_quote_review_checks_budget_after_attaching_review_notes(monkeypatch):
+    monkeypatch.setenv("CONTEXT_TOKENS", "4096")
+    llm = FakeLLM([AIMessage(content="拆解" * 1500), AIMessage(content="不会到达")])
+    monkeypatch.setattr("src.agent.quote_review.create_llm", lambda *args: llm)
+    workflow = create_quote_review_graph()
+    with pytest.raises(ContextLimitError):
+        await workflow.ainvoke(
+            AgentState(messages=[HumanMessage(content="审阅我的报价")], agent_id="quote-review")
+        )
 
 
 @pytest.mark.parametrize(
