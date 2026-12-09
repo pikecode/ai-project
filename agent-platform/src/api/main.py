@@ -7,6 +7,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -20,6 +21,7 @@ from src.agent.context import ContextLimitError, fit_messages
 from src.agent.documents import attachment_context
 from src.agent.graph import create_agent_graph
 from src.agent.nodes import ReferenceValidationError
+from src.agent.quote_review import create_quote_review_graph
 from src.agent.state import AgentState
 from src.api.knowledge import router as knowledge_router
 from src.config import Config, workspace_path
@@ -47,11 +49,14 @@ from src.tools.web_search import init_web_search_tool
 logger = logging.getLogger(__name__)
 config = None
 graph = None
+quote_review_graph = None
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
 class ChatRequest(BaseModel):
     knowledge_base: KnowledgeBase = "daily"
+    skill_id: Literal["ai-product-due-diligence"] | None = None
+    agent_id: Literal["quote-review"] | None = None
     message: str = Field(min_length=1, max_length=20000)
     conversation_id: UUID | None = None
     retry: bool = False
@@ -82,7 +87,7 @@ class ConversationResponse(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global config, graph
+    global config, graph, quote_review_graph
     config = Config.from_env()
     if config.api_workers != 1:
         raise RuntimeError("Local knowledge storage supports API_WORKERS=1 only")
@@ -110,10 +115,12 @@ async def lifespan(app: FastAPI):
             use_tls=config.smtp_use_tls,
         )
     graph = create_agent_graph(config.llm_base_url, config.llm_model)
+    quote_review_graph = create_quote_review_graph(config.llm_base_url, config.llm_model)
     try:
         yield
     finally:
         graph = None
+        quote_review_graph = None
         sql_tool = registry.get("sql_query")
         if sql_tool:
             await sql_tool.engine.dispose()
@@ -169,7 +176,11 @@ async def authenticate(request: Request, call_next):
 
 async def prepare_chat(request: ChatRequest, session: AsyncSession):
     """校验会话和附件后才写入消息，两个聊天接口共用。"""
-    if graph is None:
+    if request.skill_id and request.agent_id:
+        raise HTTPException(422, "一次只能选择一种 Skill 或 Agent 模式")
+    if (request.agent_id and quote_review_graph is None) or (
+        not request.agent_id and graph is None
+    ):
         raise HTTPException(503, "Agent graph is not ready")
     conversation = None
     if request.conversation_id:
@@ -178,6 +189,10 @@ async def prepare_chat(request: ChatRequest, session: AsyncSession):
             raise HTTPException(404, "Conversation not found")
         if (conversation.meta or {}).get("knowledge_base", "daily") != request.knowledge_base:
             raise HTTPException(409, "该会话属于其他知识库，请切回所属库或新建对话")
+        if (conversation.meta or {}).get("skill_id") != request.skill_id:
+            raise HTTPException(409, "该会话使用其他 Skill 模式，请切回原模式或新建对话")
+        if (conversation.meta or {}).get("agent_id") != request.agent_id:
+            raise HTTPException(409, "该会话使用其他 Agent，请切回原模式或新建对话")
     content = request.message
     initial_results = []
     warnings = []
@@ -207,7 +222,12 @@ async def prepare_chat(request: ChatRequest, session: AsyncSession):
         )
     if conversation is None:
         conversation = Conversation(
-            title=request.message[:50], meta={"knowledge_base": request.knowledge_base}
+            title=request.message[:50],
+            meta={
+                "knowledge_base": request.knowledge_base,
+                "skill_id": request.skill_id,
+                "agent_id": request.agent_id,
+            },
         )
         session.add(conversation)
         await session.flush()
@@ -246,7 +266,13 @@ async def prepare_chat(request: ChatRequest, session: AsyncSession):
         )
     return (
         conversation.id,
-        AgentState(messages=messages, warnings=warnings, knowledge_base=request.knowledge_base),
+        AgentState(
+            messages=messages,
+            warnings=warnings,
+            knowledge_base=request.knowledge_base,
+            skill_id=request.skill_id,
+            agent_id=request.agent_id,
+        ),
         initial_results,
     )
 
@@ -265,15 +291,18 @@ async def run_chat(conversation_id, state, initial_results, session):
         yield {"type": "tool_result", "results": initial_results}
     final_answer = None
     steps = 0
+    active_graph = quote_review_graph if state.agent_id == "quote-review" else graph
     try:
         async with asyncio.timeout(180):
-            async for event in graph.astream(
+            async for event in active_graph.astream(
                 state, config={"recursion_limit": 40}, stream_mode="updates"
             ):
                 for data in event.values():
                     if not isinstance(data, dict):
                         continue
                     steps = data.get("current_step", steps)
+                    if data.get("agent_step"):
+                        yield {"type": "agent_step", "content": data["agent_step"]}
                     for warning in data.get("warnings", []):
                         yield {"type": "warning", "content": warning}
                     if data.get("tool_calls"):
@@ -395,17 +424,22 @@ async def upload_pdf(file: UploadFile = File(...)):
 async def list_conversations(
     limit: int = Query(default=20, ge=1, le=100),
     knowledge_base: KnowledgeBase = Query(default="daily"),
+    skill_id: Literal["ai-product-due-diligence"] | None = None,
+    agent_id: Literal["quote-review"] | None = None,
     session: AsyncSession = Depends(get_session),
 ):
-    result = await session.execute(
-        select(Conversation)
-        .where(
-            func.coalesce(Conversation.meta["knowledge_base"].as_string(), "daily")
-            == knowledge_base
-        )
-        .order_by(Conversation.updated_at.desc())
-        .limit(limit)
+    statement = select(Conversation).where(
+        func.coalesce(Conversation.meta["knowledge_base"].as_string(), "daily") == knowledge_base
     )
+    if skill_id is None:
+        statement = statement.where(Conversation.meta["skill_id"].as_string().is_(None))
+    else:
+        statement = statement.where(Conversation.meta["skill_id"].as_string() == skill_id)
+    if agent_id is None:
+        statement = statement.where(Conversation.meta["agent_id"].as_string().is_(None))
+    else:
+        statement = statement.where(Conversation.meta["agent_id"].as_string() == agent_id)
+    result = await session.execute(statement.order_by(Conversation.updated_at.desc()).limit(limit))
     return [
         ConversationResponse(
             id=c.id,
@@ -421,12 +455,16 @@ async def list_conversations(
 async def get_messages(
     conversation_id: UUID,
     knowledge_base: KnowledgeBase = Query(default="daily"),
+    skill_id: Literal["ai-product-due-diligence"] | None = None,
+    agent_id: Literal["quote-review"] | None = None,
     session: AsyncSession = Depends(get_session),
 ):
     conversation = await session.get(Conversation, str(conversation_id))
     if (
         conversation is None
         or (conversation.meta or {}).get("knowledge_base", "daily") != knowledge_base
+        or (conversation.meta or {}).get("skill_id") != skill_id
+        or (conversation.meta or {}).get("agent_id") != agent_id
     ):
         raise HTTPException(404, "Conversation not found")
     result = await session.execute(

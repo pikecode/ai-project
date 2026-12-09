@@ -49,6 +49,57 @@ async def test_invalid_and_missing_conversation(client, path):
     assert (await client.get("/conversations")).json() == []
 
 
+async def test_skill_mode_is_persisted_filtered_and_bound_to_conversation(client):
+    skill_id = "ai-product-due-diligence"
+    response = await client.post("/chat", json={"message": "评估一个产品", "skill_id": skill_id})
+    assert response.status_code == 200
+    conversation_id = response.json()["conversation_id"]
+    assert client.fake_graph.inputs[-1].skill_id == skill_id
+    assert [
+        item["id"] for item in (await client.get("/conversations?skill_id=" + skill_id)).json()
+    ] == [conversation_id]
+    assert (await client.get("/conversations")).json() == []
+    assert (
+        await client.get(f"/conversations/{conversation_id}/messages?skill_id={skill_id}")
+    ).status_code == 200
+    assert (await client.get(f"/conversations/{conversation_id}/messages")).status_code == 404
+    switched = await client.post(
+        "/chat", json={"message": "继续", "conversation_id": conversation_id}
+    )
+    assert switched.status_code == 409
+    invalid = await client.post("/chat", json={"message": "测试", "skill_id": "unknown"})
+    assert invalid.status_code == 422
+
+
+async def test_quote_review_agent_mode_is_persisted_and_exclusive(client, monkeypatch):
+    monkeypatch.setattr(main, "quote_review_graph", client.fake_graph)
+    response = await client.post("/chat", json={"message": "审阅报价", "agent_id": "quote-review"})
+    assert response.status_code == 200
+    conversation_id = response.json()["conversation_id"]
+    assert client.fake_graph.inputs[-1].agent_id == "quote-review"
+    assert [
+        item["id"] for item in (await client.get("/conversations?agent_id=quote-review")).json()
+    ] == [conversation_id]
+    assert (await client.get("/conversations")).json() == []
+    assert (
+        await client.get(f"/conversations/{conversation_id}/messages?agent_id=quote-review")
+    ).status_code == 200
+    assert (
+        await client.post(
+            "/chat",
+            json={
+                "message": "混合模式",
+                "skill_id": "ai-product-due-diligence",
+                "agent_id": "quote-review",
+            },
+        )
+    ).status_code == 422
+    mismatch = await client.post(
+        "/chat", json={"message": "切换模式", "conversation_id": conversation_id}
+    )
+    assert mismatch.status_code == 409
+
+
 async def test_api_auth_and_remote_access(client, monkeypatch):
     monkeypatch.setenv("API_TOKEN", "test-secret")
     assert (await client.get("/health")).status_code == 401
