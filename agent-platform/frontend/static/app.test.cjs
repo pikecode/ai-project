@@ -431,3 +431,35 @@ test('assistant message renders collapsible trace panel with retrieval hits', as
     assert.equal(toolRow.children[1].children[0].textContent, 'KB-1234567890abcdef');
     assert.match(toolRow.children[1].children[1].textContent, /向量 0\.82.*词法 3\.15/);
 });
+
+test('knowledge import sends replace_existing when checkbox is checked and shows existing notice', async () => {
+    const {api, context, document} = setup();
+    document.getElementById('knowledge-file').files = [{name: 'policy.md', size: 40}];
+    let importPayload;
+    context.fetch = async (url, options) => {
+        if (url.endsWith('/preview')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    payload: {
+                        expires_at: 123456,
+                        existing_parts: 2,
+                        parts: [{content: '# 制度\n新版', metadata: {filename: 'policy.md', version: '2.0'}}],
+                    },
+                    signature: 'b'.repeat(64),
+                }),
+            };
+        }
+        if (url.endsWith('/import')) {
+            importPayload = JSON.parse(options.body);
+            return {ok: true, json: async () => ({added: 1, replaced: 2, total: 1})};
+        }
+        return {ok: true, json: async () => ({total_documents: 1, sources: []})};
+    };
+    await api.previewKnowledge();
+    assert.match(document.getElementById('knowledge-preview-meta').textContent, /已有同名旧版 2 个片段/);
+    document.getElementById('knowledge-replace').checked = true;
+    await api.importKnowledge();
+    assert.equal(importPayload.replace_existing, true);
+    assert.match(document.getElementById('knowledge-file-status').textContent, /已替换旧版 2 个片段/);
+});

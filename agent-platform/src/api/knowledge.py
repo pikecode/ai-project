@@ -44,12 +44,14 @@ class PreviewPayload(BaseModel):
     parts: list[ImportPart] = Field(min_length=1, max_length=100)
     expires_at: int
     warnings: list[str] = Field(default_factory=list, max_length=200)
+    existing_parts: int = Field(default=0, ge=0)
 
 
 class ImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     payload: PreviewPayload
     signature: str = Field(min_length=64, max_length=64)
+    replace_existing: bool = False
 
 
 def knowledge(knowledge_base="daily"):
@@ -154,6 +156,9 @@ async def preview_file(
                 raise HTTPException(413, "文件超过 50 MiB")
         payload = await asyncio.to_thread(parse_preview, filename, bytes(data), title, version)
         payload.knowledge_base = knowledge_base
+        tool = get_knowledge_tool(knowledge_base)
+        if tool is not None:
+            payload.existing_parts = await asyncio.to_thread(tool.count_by_filename, filename)
         return {"payload": payload.model_dump(), "signature": sign(payload)}
     finally:
         await file.close()
@@ -169,11 +174,15 @@ async def confirm_import(
         raise HTTPException(400, "预览已过期，请重新生成预览")
     if request.payload.knowledge_base != knowledge_base:
         raise HTTPException(409, "预览所属知识库与当前库不符，请重新预览")
+    replace_filename = (
+        request.payload.parts[0].metadata.filename if request.replace_existing else None
+    )
     result = await asyncio.to_thread(
         knowledge(knowledge_base).add_documents,
         [part.content for part in request.payload.parts],
         [part.metadata.model_dump() for part in request.payload.parts],
         True,
+        replace_filename,
     )
     if not result.get("success"):
         raise HTTPException(503, "导入未完成，请检查知识库服务后重试；保留当前预览即可")

@@ -69,7 +69,11 @@
                         <label>资料标题（选填）<input type="text" id="knowledge-title" maxlength="120" placeholder="自动读取标题或文件名" oninput="invalidateKnowledgePreview()"></label>
                         <label>版本标记（选填）<input type="text" id="knowledge-version" maxlength="80" placeholder="自动读取，或填写如 1.0" oninput="invalidateKnowledgePreview()"></label>
                     </div>
-                    <p class="help-text">版本仅用于标记，不代表制度已生效；不同版本并存，不自动覆盖。单文件最多 50 MiB、20 万字符、100 个片段；超过任一限制需拆分。</p>
+                    <p class="help-text">版本仅用于标记，不代表制度已生效；默认保留历史版本并存，也可勾选下方选项在导入时原子替换同文件名旧版本。单文件最多 50 MiB、20 万字符、100 个片段；超过任一限制需拆分。</p>
+                    <label class="checkbox-field">
+                        <input type="checkbox" id="knowledge-replace">
+                        <span>导入时原子替换当前知识库中同文件名的旧版本</span>
+                    </label>
                     <div class="knowledge-actions">
                         <button id="knowledge-preview-btn" onclick="previewKnowledge()">生成预览</button>
                         <button id="knowledge-import-btn" onclick="importKnowledge()" disabled>确认导入</button>
