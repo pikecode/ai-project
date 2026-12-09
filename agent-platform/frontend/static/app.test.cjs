@@ -26,7 +26,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -251,4 +251,65 @@ test('late history cannot populate a different library', async () => {
     release({ok: true, json: async () => [{role:'assistant', content:'旧库机密'}]});
     await pending;
     assert.equal(document.getElementById('chat').children.length, 0);
+});
+
+test('knowledge source list escapes text and requires confirmation before deleting', async () => {
+    const {api, context, document} = setup();
+    const id = 'KB-1234567890abcdef';
+    let deleted = false;
+    const calls = [];
+    context.fetch = async (url, options = {}) => {
+        calls.push((options.method || 'GET') + ' ' + url);
+        if (options.method === 'DELETE') {
+            deleted = true;
+            return {ok: true, json: async () => ({success: true, deleted: 1, total_documents: 0})};
+        }
+        if (url.includes('/stats')) return {ok: true, json: async () => ({total_documents: deleted ? 0 : 1})};
+        return {
+            ok: true,
+            json: async () => ({
+                sources: deleted ? [] : [{
+                    source_id: id,
+                    metadata: {title: '<img onerror=alert(1)>制度', filename: 'policy.md', version: '1.0'},
+                    preview: '<script>bad</script>正文',
+                    chars: 21,
+                }],
+            }),
+        };
+    };
+    await api.loadKnowledgeSources();
+    const list = document.getElementById('knowledge-sources');
+    assert.equal(list.children.length, 1);
+    const firstItem = list.children[0];
+    assert.equal(firstItem.children[0].children[0].children[0].textContent, '<img onerror=alert(1)>制度');
+    assert.equal(firstItem.children[2].textContent, '<script>bad</script>正文');
+    // 第一次点击“删除”只进入确认状态，不直接发 DELETE 请求。
+    firstItem.children[0].children[1].children[0].onclick();
+    assert.equal(calls.filter(c => c.startsWith('DELETE ')).length, 0);
+    const actions = list.children[0].children[0].children[1].children;
+    assert.equal(actions[0].textContent, '确认删除');
+    assert.equal(actions[1].textContent, '取消');
+    // 点击“确认删除”后发送 DELETE 并刷新统计和列表。
+    await actions[0].onclick();
+    assert(calls.includes('DELETE /api/knowledge/sources/' + id));
+    assert.equal(list.textContent, '当前知识库暂无资料。');
+    assert.match(document.getElementById('knowledge-sources-status').textContent, /已删除/);
+});
+
+test('late knowledge source list cannot overwrite another library', async () => {
+    const {api, context, document} = setup();
+    await new Promise(resolve => setImmediate(resolve));
+    let release;
+    context.fetch = async url => {
+        if (url === '/api/knowledge/sources') return new Promise(resolve => {release = resolve;});
+        if (url.includes('/sources')) return {ok: true, json: async () => ({sources: []})};
+        return {ok: true, json: async () => url.includes('stats') ? {total_documents: 0} : []};
+    };
+    const pending = api.loadKnowledgeSources();
+    document.getElementById('knowledge-base').value = 'test';
+    vm.runInContext('switchKnowledgeBase()', context);
+    await new Promise(resolve => setImmediate(resolve));
+    release({ok: true, json: async () => ({sources: [{source_id: 'KB-1111111111111111', metadata: {title: '日常机密'}, preview: 'secret', chars: 6}]})});
+    await pending;
+    assert.equal(document.getElementById('knowledge-sources').textContent, '当前知识库暂无资料。');
 });

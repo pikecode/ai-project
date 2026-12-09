@@ -16,13 +16,15 @@ function switchKnowledgeBase() {
     viewRevision++;
     closeSource();
     invalidateKnowledgePreview();
+    pendingDeleteSourceId = null;
     for (const id of ['message', 'knowledge-docs', 'knowledge-query', 'knowledge-title', 'knowledge-version', 'knowledge-file', 'fileInput']) document.getElementById(id).value = '';
-    for (const id of ['search-results', 'knowledge-status', 'context-warning']) document.getElementById(id).textContent = '';
+    for (const id of ['search-results', 'knowledge-status', 'knowledge-sources-status', 'context-warning']) document.getElementById(id).textContent = '';
     const banner = document.getElementById('library-banner');
     banner.textContent = next === 'test' ? '测试知识库：用于演示与验收，资料和会话与日常库分开。' : '日常知识库：仅检索本库资料。';
     banner.className = 'library-banner ' + next;
     newChat();
     loadKnowledgeStats();
+    loadKnowledgeSources();
 }
 let currentConversationId = null;
 let isStreaming = false;
@@ -298,7 +300,10 @@ function switchTab(tab) {
     document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
     document.querySelector('.tab[onclick="switchTab(\'' + tab + '\')"]').classList.add('active');
     document.getElementById(tab + '-tab').classList.add('active');
-    if (tab === 'knowledge') loadKnowledgeStats();
+    if (tab === 'knowledge') {
+        loadKnowledgeStats();
+        loadKnowledgeSources();
+    }
 }
 
 async function loadKnowledgeStats() {
@@ -330,6 +335,7 @@ async function addKnowledge() {
         status.textContent = '资料已导入，换行与段落已保留。';
         textarea.value = '';
         await loadKnowledgeStats();
+        await loadKnowledgeSources();
     } catch (err) { status.textContent = '导入失败：' + err.message; }
     finally { knowledgeBusy = false; }
 }
@@ -337,6 +343,8 @@ async function addKnowledge() {
 let knowledgePreview = null;
 let knowledgeBusy = false;
 let knowledgeRevision = 0;
+let knowledgeSources = [];
+let pendingDeleteSourceId = null;
 
 function invalidateKnowledgePreview() {
     knowledgeRevision++;
@@ -403,6 +411,7 @@ async function importKnowledge() {
             status.textContent = data.added ? '已导入 ' + data.added + ' 个片段，可以开始提问并点击引用核对原文。' : '相同内容已存在，未重复导入。';
         }
         await loadKnowledgeStats();
+        await loadKnowledgeSources();
     } catch (err) {
         if (revision === knowledgeRevision) {
             status.textContent = '导入未确认：' + err.message + '。相同预览重复提交不会新增重复片段。';
@@ -472,6 +481,128 @@ async function openSource(id, library = currentKnowledgeBase) {
 }
 
 document.getElementById('source-dialog').addEventListener('close', () => { sourceRequest++; });
+
+function sourceMetaText(info, chars) {
+    return [
+        info.filename || '手动录入或旧资料',
+        '版本 ' + (info.version || '未注明'),
+        info.part ? '片段 ' + info.part + '/' + info.parts : '',
+        info.page ? '第 ' + info.page + ' 页' : '',
+        chars ? chars + ' 字' : '',
+    ].filter(Boolean).join(' · ');
+}
+
+function renderKnowledgeSources(library = currentKnowledgeBase) {
+    const target = document.getElementById('knowledge-sources');
+    target.replaceChildren();
+    if (!knowledgeSources.length) {
+        target.textContent = '当前知识库暂无资料。';
+        return;
+    }
+    for (const source of knowledgeSources) {
+        const info = source.metadata || {};
+        const item = document.createElement('div');
+        item.className = 'doc-item';
+
+        const header = document.createElement('div');
+        header.className = 'doc-item-header';
+
+        const titleGroup = document.createElement('div');
+        titleGroup.className = 'doc-item-title';
+        const title = document.createElement('strong');
+        title.textContent = info.title || '未命名资料';
+        titleGroup.appendChild(title);
+        titleGroup.appendChild(citationButton(source.source_id));
+        header.appendChild(titleGroup);
+
+        const actions = document.createElement('div');
+        actions.className = 'doc-item-actions';
+        if (pendingDeleteSourceId === source.source_id) {
+            const confirmBtn = document.createElement('button');
+            confirmBtn.type = 'button';
+            confirmBtn.className = 'danger-btn';
+            confirmBtn.textContent = '确认删除';
+            confirmBtn.onclick = () => deleteKnowledgeSource(source.source_id, library);
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'secondary-btn';
+            cancelBtn.textContent = '取消';
+            cancelBtn.onclick = () => {
+                pendingDeleteSourceId = null;
+                renderKnowledgeSources(library);
+            };
+            actions.appendChild(confirmBtn);
+            actions.appendChild(cancelBtn);
+        } else {
+            const deleteBtn = document.createElement('button');
+            deleteBtn.type = 'button';
+            deleteBtn.className = 'secondary-btn';
+            deleteBtn.textContent = '删除';
+            deleteBtn.onclick = () => {
+                if (knowledgeBusy) return;
+                pendingDeleteSourceId = source.source_id;
+                renderKnowledgeSources(library);
+            };
+            actions.appendChild(deleteBtn);
+        }
+        header.appendChild(actions);
+        item.appendChild(header);
+
+        const meta = document.createElement('div');
+        meta.className = 'doc-item-meta';
+        meta.textContent = sourceMetaText(info, source.chars);
+        item.appendChild(meta);
+
+        const preview = document.createElement('p');
+        const text = source.preview || '';
+        preview.textContent = text + (source.chars > text.length ? '…' : '');
+        item.appendChild(preview);
+        target.appendChild(item);
+    }
+}
+
+async function loadKnowledgeSources() {
+    const revision = viewRevision;
+    const library = currentKnowledgeBase;
+    const target = document.getElementById('knowledge-sources');
+    try {
+        const data = await responseJSON(await fetch(libraryURL('/api/knowledge/sources', library)));
+        if (revision !== viewRevision) return;
+        knowledgeSources = Array.isArray(data.sources) ? data.sources : [];
+        if (!knowledgeSources.some(item => item.source_id === pendingDeleteSourceId)) {
+            pendingDeleteSourceId = null;
+        }
+        renderKnowledgeSources(library);
+    } catch (err) {
+        if (revision !== viewRevision) return;
+        target.textContent = '读取资料列表失败：' + err.message;
+    }
+}
+
+async function deleteKnowledgeSource(sourceId, library = currentKnowledgeBase) {
+    if (knowledgeBusy) return;
+    const revision = viewRevision;
+    const status = document.getElementById('knowledge-sources-status');
+    knowledgeBusy = true;
+    status.textContent = '正在删除资料 ' + sourceId + '…';
+    try {
+        await responseJSON(await fetch(libraryURL('/api/knowledge/sources/' + encodeURIComponent(sourceId), library), {
+            method: 'DELETE',
+        }));
+        pendingDeleteSourceId = null;
+        closeSource();
+        if (revision === viewRevision) {
+            status.textContent = '已删除资料 ' + sourceId + '。';
+            document.getElementById('search-results').textContent = '知识库内容已更新，请重新检索。';
+            await loadKnowledgeStats();
+            await loadKnowledgeSources();
+        }
+    } catch (err) {
+        if (revision === viewRevision) status.textContent = '删除失败：' + err.message;
+    } finally {
+        knowledgeBusy = false;
+    }
+}
 
 async function searchKnowledge() {
     const revision = viewRevision;

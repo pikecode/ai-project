@@ -254,3 +254,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .library-control select { color: #eee; background: #242424; border: 1px solid #555; border-radius: 6px; padding: .5rem; font: inherit; }
 .library-banner { padding: .5rem 1rem; font-size: .9rem; color: #adc6e8; background: #142135; }
 .library-banner.test { color: #ffe0a3; background: #3b2b12; }
+.sources-section { margin-top: 2rem; }
+.sources-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: .5rem; }
+.doc-item-header { display: flex; justify-content: space-between; align-items: flex-start; gap: .75rem; flex-wrap: wrap; }
+.doc-item-title { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; min-width: 0; }
+.doc-item-title strong { font-weight: 500; overflow-wrap: anywhere; }
+.doc-item-meta { color: #9ea8b4; font-size: .8rem; margin-top: .35rem; overflow-wrap: anywhere; }
+.doc-item-actions { display: flex; gap: .5rem; flex-shrink: 0; }
+.secondary-btn, .danger-btn { padding: .4rem .85rem; font-size: .85rem; }
+.secondary-btn { background: #2b313a; color: #dce3ec; border: 1px solid #444e5c; }
+.secondary-btn:hover { background: #38404c; }
+.danger-btn { background: #8c2323; color: #fff; }
+.danger-btn:hover { background: #a82b2b; }
