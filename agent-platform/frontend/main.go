@@ -54,7 +54,7 @@ func newHandler(target *url.URL, token, username, password string) http.Handler 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		var allowed []string
 		switch r.URL.Path {
-		case "/api/chat", "/api/chat/stream", "/api/chat/approve", "/api/chat/approve/stream", "/api/chat/upload", "/api/knowledge/add", "/api/knowledge/search", "/api/knowledge/preview", "/api/knowledge/import":
+		case "/api/chat", "/api/chat/stream", "/api/chat/approve", "/api/chat/approve/stream", "/api/chat/upload", "/api/knowledge/add", "/api/knowledge/search", "/api/knowledge/preview", "/api/knowledge/import", "/api/modes/reload":
 			allowed = []string{http.MethodPost}
 		case "/api/conversations", "/api/knowledge/stats", "/api/knowledge/sources", "/api/modes", "/api/runtime":
 			allowed = []string{http.MethodGet}

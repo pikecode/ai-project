@@ -40,3 +40,16 @@ def test_quote_review_rubric_flags_unprovided_contract_terms():
     result = score_quote_review(case, "修改范围不清楚，建议50%预付款并开发CMS")
     assert not result["passed"]
     assert result["forbidden_matches"] == ["CMS", "50%"]
+
+
+def test_skill_capability_benchmark_and_contract_fixture_pass():
+    contract_cases = json.loads((ROOT / "tests/fixtures/contract_review_cases.json").read_text())
+    validate_quote_review_cases(contract_cases)
+    assert len(contract_cases) >= 2
+
+    report = evaluation.run_skill_capability_benchmark()
+    assert report["passed"] is True
+    assert report["routing_accuracy"] == 1.0
+    assert report["progressive_context_savings"] >= 0.4
+    assert report["arithmetic_verifier_accuracy"] == 1.0
+    assert report["citation_guard_caught_fake"] is True

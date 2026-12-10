@@ -226,3 +226,28 @@ async def test_api_modes_and_chat_dispatch_dynamic_declarative_agent(client, mon
     assert payload["trace"]["mode"] == "agent:contract-review"
     assert payload["trace"]["verification"]["passed"] is True
     assert payload["trace"]["verification"]["checks"][0]["name"] == "required_sections"
+
+
+async def test_modes_reload_endpoint_refreshes_agents_and_exposes_stage_models(client, monkeypatch):
+    monkeypatch.setenv(
+        "MODE_LLM_ROUTES",
+        json.dumps(
+            {
+                "agent:contract-review:extract": {"model": "fast-local"},
+                "agent:contract-review:review": {
+                    "model": "strong-cloud",
+                    "api_key": "sk-never-leak-reload",
+                },
+            }
+        ),
+    )
+    resp = await client.post("/modes/reload")
+    assert resp.status_code == 200
+    assert "sk-never-leak-reload" not in resp.text
+    data = resp.json()
+    assert data["reloaded"] is True
+    assert data["skills_count"] >= 2
+    assert data["agents_count"] >= 2
+    contract = next(item for item in data["agents"] if item["id"] == "contract-review")
+    assert contract["stage_models"] == {"extract": "fast-local", "review": "strong-cloud"}
+    assert "files" in data["skills"][0]

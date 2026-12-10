@@ -50,8 +50,164 @@ async function loadModes() {
         if (!Array.isArray(data.skills) || !Array.isArray(data.agents)) return;
         availableModes = {skills: data.skills, agents: data.agents};
         renderModeOptions();
+        renderCapabilities();
     } catch (err) {
         // 保留默认模式选项，不阻塞基础聊天功能。
+        renderCapabilities();
+    }
+}
+
+function tryCapability(target) {
+    if (typeof document.querySelectorAll === 'function') switchTab('chat');
+    launchStarter(target);
+}
+
+function buildCapabilityBadge(text, extraClass = '') {
+    const badge = document.createElement('span');
+    badge.className = 'cap-badge' + (extraClass ? ' ' + extraClass : '');
+    badge.textContent = text;
+    return badge;
+}
+
+function renderCapabilities() {
+    const agentHost = document.getElementById('agent-cards');
+    const skillHost = document.getElementById('skill-cards');
+    if (!agentHost || !skillHost) return;
+
+    agentHost.replaceChildren();
+    if (!availableModes.agents.length) {
+        agentHost.textContent = '暂无已加载的多阶段 Agent。';
+    } else {
+        for (const agent of availableModes.agents) {
+            const card = document.createElement('div');
+            card.className = 'cap-card';
+
+            const head = document.createElement('div');
+            head.className = 'cap-card-head';
+            const title = document.createElement('strong');
+            title.textContent = agent.label || agent.id;
+            const idBadge = buildCapabilityBadge('agent:' + agent.id, 'mono');
+            head.appendChild(title);
+            head.appendChild(idBadge);
+            card.appendChild(head);
+
+            const desc = document.createElement('p');
+            desc.className = 'cap-desc';
+            desc.textContent = agent.description || '';
+            card.appendChild(desc);
+
+            const metaRow = document.createElement('div');
+            metaRow.className = 'cap-badges';
+            if (agent.model) {
+                metaRow.appendChild(buildCapabilityBadge((agent.routed_model ? '路由模型：' : '模型：') + agent.model, agent.routed_model ? 'accent' : ''));
+            }
+            if (Array.isArray(agent.stages) && agent.stages.length) {
+                metaRow.appendChild(buildCapabilityBadge(agent.stages.length + ' 阶段流水线'));
+            }
+            if (Array.isArray(agent.verifiers) && agent.verifiers.length) {
+                metaRow.appendChild(buildCapabilityBadge('核验：' + agent.verifiers.join(' / '), 'accent'));
+            }
+            if (typeof agent.max_revisions === 'number' && agent.max_revisions > 0) {
+                metaRow.appendChild(buildCapabilityBadge('自动修正 ≤ ' + agent.max_revisions + ' 轮'));
+            }
+            card.appendChild(metaRow);
+
+            if (Array.isArray(agent.stages) && agent.stages.length) {
+                const flow = document.createElement('div');
+                flow.className = 'cap-stage-flow';
+                flow.textContent = '阶段：' + agent.stages.map(s => s.label || s.id).join(' → ');
+                card.appendChild(flow);
+            }
+
+            const footer = document.createElement('div');
+            footer.className = 'cap-footer';
+            const tryBtn = document.createElement('button');
+            tryBtn.type = 'button';
+            tryBtn.className = 'primary-btn compact-btn';
+            tryBtn.textContent = '立即试用';
+            tryBtn.onclick = () => tryCapability('agent:' + agent.id);
+            footer.appendChild(tryBtn);
+            card.appendChild(footer);
+
+            agentHost.appendChild(card);
+        }
+    }
+
+    skillHost.replaceChildren();
+    if (!availableModes.skills.length) {
+        skillHost.textContent = '暂无已加载的声明式 Skill。';
+    } else {
+        for (const skill of availableModes.skills) {
+            const card = document.createElement('div');
+            card.className = 'cap-card';
+
+            const head = document.createElement('div');
+            head.className = 'cap-card-head';
+            const title = document.createElement('strong');
+            title.textContent = skill.label || skill.id;
+            const idBadge = buildCapabilityBadge('skill:' + skill.id, 'mono');
+            head.appendChild(title);
+            head.appendChild(idBadge);
+            card.appendChild(head);
+
+            const desc = document.createElement('p');
+            desc.className = 'cap-desc';
+            desc.textContent = skill.description || '';
+            card.appendChild(desc);
+
+            const metaRow = document.createElement('div');
+            metaRow.className = 'cap-badges';
+            metaRow.appendChild(buildCapabilityBadge(skill.disclosure === 'progressive' ? '渐进式按需加载' : '全量预加载', skill.disclosure === 'progressive' ? 'accent' : ''));
+            if (skill.model) {
+                metaRow.appendChild(buildCapabilityBadge((skill.routed_model ? '路由模型：' : '模型：') + skill.model));
+            }
+            if (Array.isArray(skill.allowed_tools) && skill.allowed_tools.length) {
+                metaRow.appendChild(buildCapabilityBadge('工具：' + skill.allowed_tools.join(', ')));
+            }
+            if (Array.isArray(skill.files) && skill.files.length) {
+                metaRow.appendChild(buildCapabilityBadge(skill.files.length + ' 份指引/参考文档'));
+            }
+            card.appendChild(metaRow);
+
+            if (Array.isArray(skill.triggers) && skill.triggers.length) {
+                const triggers = document.createElement('div');
+                triggers.className = 'cap-stage-flow';
+                triggers.textContent = '自动触发词：' + skill.triggers.join(' · ');
+                card.appendChild(triggers);
+            }
+
+            const footer = document.createElement('div');
+            footer.className = 'cap-footer';
+            const tryBtn = document.createElement('button');
+            tryBtn.type = 'button';
+            tryBtn.className = 'primary-btn compact-btn';
+            tryBtn.textContent = '立即试用';
+            tryBtn.onclick = () => tryCapability('skill:' + skill.id);
+            footer.appendChild(tryBtn);
+            card.appendChild(footer);
+
+            skillHost.appendChild(card);
+        }
+    }
+}
+
+async function reloadModes() {
+    const status = document.getElementById('capabilities-status');
+    const btn = document.getElementById('reload-modes-btn');
+    if (btn) btn.disabled = true;
+    if (status) status.textContent = '正在热重载…';
+    try {
+        const data = await responseJSON(await fetch('/api/modes/reload', {method: 'POST'}));
+        if (Array.isArray(data.skills) && Array.isArray(data.agents)) {
+            availableModes = {skills: data.skills, agents: data.agents};
+            renderModeOptions();
+            renderCapabilities();
+        }
+        if (status) status.textContent = '已热重载：' + (data.skills_count ?? availableModes.skills.length) + ' 个 Skill，' + (data.agents_count ?? availableModes.agents.length) + ' 个 Agent';
+    } catch (err) {
+        if (status) status.textContent = '热重载失败：' + err.message;
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 function libraryURL(path, library = currentKnowledgeBase) {
@@ -945,6 +1101,9 @@ function switchTab(tab) {
     if (tab === 'knowledge') {
         loadKnowledgeStats();
         loadKnowledgeSources();
+    }
+    if (tab === 'capabilities') {
+        loadModes();
     }
 }
 

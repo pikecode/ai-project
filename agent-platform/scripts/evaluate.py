@@ -81,17 +81,97 @@ def score_quote_review(case, answer):
     }
 
 
+def run_skill_capability_benchmark():
+    """零模型调用的确定性 Skill/Agent 能力基准评测（路由精度、渐进加载节省率、核验器准确率）。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from src.agent.skills import discover_agents, load_skill_context, match_skill_for_message
+    from src.agent.verifiers import analyze_quote_arithmetic, run_post_verifiers
+
+    routing_cases = json.loads((ROOT / "tests/fixtures/skill_routing_cases.json").read_text())
+    routing_hits = 0
+    routing_details = []
+    for case in routing_cases:
+        matched = match_skill_for_message(case["message"])
+        actual = matched.id if matched else None
+        passed = actual == case["expected_skill"]
+        routing_hits += int(passed)
+        routing_details.append(
+            {
+                "id": case["id"],
+                "expected": case["expected_skill"],
+                "actual": actual,
+                "passed": passed,
+            }
+        )
+    routing_accuracy = round(routing_hits / len(routing_cases), 4)
+
+    eager_bytes = len(
+        load_skill_context("ai-product-due-diligence", progressive=False).encode("utf-8")
+    )
+    progressive_bytes = len(
+        load_skill_context("ai-product-due-diligence", progressive=True).encode("utf-8")
+    )
+    savings_ratio = round(1.0 - (progressive_bytes / max(1, eager_bytes)), 4)
+
+    quote_cases = json.loads((ROOT / "tests/fixtures/quote_review_cases.json").read_text())
+    expected_statuses = {
+        "scope-and-revisions": "matched",
+        "amount-mismatch": "mismatch",
+        "missing-information": "no_amounts",
+        "payment-and-acceptance": "insufficient_breakdown",
+    }
+    verifier_hits = 0
+    for case in quote_cases:
+        res = analyze_quote_arithmetic(case["message"])
+        if res["status"] == expected_statuses.get(case["id"]):
+            verifier_hits += 1
+    verifier_accuracy = round(verifier_hits / len(quote_cases), 4)
+
+    citation_check = run_post_verifiers(
+        ("citation_integrity",),
+        answer="参考 [KB-1111111111111111] 与编造 [KB-ffffffffffffffff]",
+        tool_results=[
+            {
+                "tool": "knowledge_search",
+                "result": {"results": [{"source_id": "KB-1111111111111111"}]},
+            }
+        ],
+    )
+    agents = discover_agents()
+    passed = (
+        routing_accuracy == 1.0
+        and savings_ratio >= 0.4
+        and verifier_accuracy == 1.0
+        and citation_check["passed"] is False
+        and {"quote-review", "contract-review"}.issubset(agents.keys())
+    )
+    return {
+        "passed": passed,
+        "routing_accuracy": routing_accuracy,
+        "progressive_context_savings": savings_ratio,
+        "arithmetic_verifier_accuracy": verifier_accuracy,
+        "citation_guard_caught_fake": not citation_check["passed"],
+        "agents_discovered": sorted(agents.keys()),
+        "routing_details": routing_details,
+    }
+
+
 def evaluate(output, profile="general", demo=False, case_ids=(), agent_id=None, quote_case_ids=()):
+    agent_fixtures = {
+        "quote-review": "quote_review_cases.json",
+        "contract-review": "contract_review_cases.json",
+    }
     fixture = (
-        "quote_review_cases.json"
-        if agent_id == "quote-review"
+        agent_fixtures[agent_id]
+        if agent_id in agent_fixtures
         else "knowledge_cases.json" if profile == "knowledge" else "local_cases.json"
     )
     cases = json.loads((ROOT / "tests/fixtures" / fixture).read_text())
     if quote_case_ids:
         cases = [case for case in cases if case.get("id") in quote_case_ids]
         if not cases:
-            raise ValueError("未找到指定的报价审阅案例")
+            raise ValueError("未找到指定的 Agent 评测案例")
     demo_documents = []
     if demo:
         package = ROOT / "examples/internal-assistant"
@@ -126,7 +206,7 @@ def evaluate(output, profile="general", demo=False, case_ids=(), agent_id=None, 
             cases = [case for case in cases if case["name"].split("-")[0] in case_ids]
         profile = "knowledge"
     else:
-        if agent_id == "quote-review":
+        if agent_id in agent_fixtures:
             validate_quote_review_cases(cases)
         else:
             validate_cases(cases)
@@ -234,7 +314,7 @@ def evaluate(output, profile="general", demo=False, case_ids=(), agent_id=None, 
                             remembered_cid = cid
                         quote_score = (
                             score_quote_review(case, done.get("response", ""))
-                            if agent_id == "quote-review"
+                            if agent_id in agent_fixtures
                             else None
                         )
                         passed = (
@@ -420,7 +500,7 @@ if __name__ == "__main__":
         default=ROOT / "var/evaluations" / (datetime.now().strftime("%Y%m%d-%H%M%S") + ".json"),
     )
     parser.add_argument("--profile", choices=["general", "knowledge"], default="general")
-    parser.add_argument("--agent", choices=["quote-review"])
+    parser.add_argument("--agent", choices=["quote-review", "contract-review"])
     parser.add_argument(
         "--quote-case",
         nargs="+",
@@ -429,6 +509,8 @@ if __name__ == "__main__":
             "amount-mismatch",
             "missing-information",
             "payment-and-acceptance",
+            "unilateral-termination-and-liability",
+            "ip-transfer-before-payment",
         ],
         default=[],
     )
@@ -438,19 +520,32 @@ if __name__ == "__main__":
     parser.add_argument(
         "--case", nargs="+", choices=[f"T{i:02d}" for i in range(1, 13)], default=[]
     )
+    parser.add_argument(
+        "--eval-skills", action="store_true", help="运行零模型调用的 Skill/Agent 确定性基准评测"
+    )
     parser.add_argument("--self-check", action="store_true")
     args = parser.parse_args()
     if args.case and not args.demo:
         parser.error("--case 必须与 --demo 一起使用")
     if args.quote_case and not args.agent:
-        parser.error("--quote-case 必须与 --agent quote-review 一起使用")
+        parser.error("--quote-case 必须与 --agent 一起使用")
     if args.agent and (args.demo or args.case or args.profile != "general"):
-        parser.error("--agent quote-review 不能与 --demo、--case 或非 general profile 同用")
+        parser.error("--agent 不能与 --demo、--case 或非 general profile 同用")
+    if args.eval_skills:
+        report = run_skill_capability_benchmark()
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        sys.exit(0 if report["passed"] else 1)
     if args.self_check:
         for fixture in ["local_cases.json", "knowledge_cases.json"]:
             validate_cases(json.loads((ROOT / "tests/fixtures" / fixture).read_text()))
         quote_cases = json.loads((ROOT / "tests/fixtures/quote_review_cases.json").read_text())
         validate_quote_review_cases(quote_cases)
+        contract_cases = json.loads(
+            (ROOT / "tests/fixtures/contract_review_cases.json").read_text()
+        )
+        validate_quote_review_cases(contract_cases)
+        skill_benchmark = run_skill_capability_benchmark()
+        assert skill_benchmark["passed"], skill_benchmark
         assert score_quote_review(
             quote_cases[1], "分项合计14000元，与总价不一致，发送前人工核对报价总价"
         )["passed"]

@@ -1,0 +1,37 @@
+[
+  {
+    "id": "route-due-diligence",
+    "message": "请帮我对这个 AI 客服 SaaS 产品做一次立项尽调，分析商业可行性和付费意愿。",
+    "expected_skill": "ai-product-due-diligence"
+  },
+  {
+    "id": "route-due-diligence-gonogo",
+    "message": "我们需要一份基于证据的 go/no-go 建议来评估 AI 产品立项。",
+    "expected_skill": "ai-product-due-diligence"
+  },
+  {
+    "id": "route-project-research",
+    "message": "我想做一个面向中小设计工作室的对账工具，请帮我做一轮项目调研并给出最小验证计划。",
+    "expected_skill": "project-research"
+  },
+  {
+    "id": "route-project-research-worth",
+    "message": "这个想法值不值得做？请做一次立项调研对比竞品替代方案。",
+    "expected_skill": "project-research"
+  },
+  {
+    "id": "negative-greeting",
+    "message": "你好，请问你能做什么？",
+    "expected_skill": null
+  },
+  {
+    "id": "negative-weather",
+    "message": "今天上海的天气怎么样？",
+    "expected_skill": null
+  },
+  {
+    "id": "negative-general-code",
+    "message": "请帮我写一段 Python 读取 CSV 的代码。",
+    "expected_skill": null
+  }
+]

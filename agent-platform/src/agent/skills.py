@@ -38,6 +38,7 @@ class SkillSpec:
             "allowed_tools": list(self.allowed_tools),
             "disclosure": self.disclosure,
             "triggers": list(self.triggers),
+            "files": list(self.files),
         }
 
 
@@ -81,6 +82,8 @@ class AgentSpec:
             "allowed_tools": list(self.allowed_tools),
             "stages": [{"id": stage.id, "label": stage.label} for stage in self.stages],
             "verifiers": list(self.verifiers.pre_final) + list(self.verifiers.post_final),
+            "required_sections": list(self.verifiers.required_sections),
+            "max_revisions": self.verifiers.max_revisions,
         }
 
 
