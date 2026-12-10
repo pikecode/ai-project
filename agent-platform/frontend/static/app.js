@@ -118,6 +118,9 @@ function fillSkillExample() {
     if (typeof document.getElementById('message').focus === 'function') document.getElementById('message').focus();
 }
 let currentConversationId = null;
+let cachedConversations = [];
+let editingConversationId = null;
+let pendingDeleteConversationId = null;
 let isStreaming = false;
 let isUploading = false;
 let selectedFileUrl = null;
@@ -310,20 +313,161 @@ async function responseJSON(response) {
     return data;
 }
 
+function renderConversations() {
+    const container = document.getElementById('conversations');
+    container.replaceChildren();
+    for (const c of cachedConversations) {
+        const row = document.createElement('div');
+        row.className = 'conversation-row' + (c.id === currentConversationId ? ' active' : '');
+        if (editingConversationId === c.id) {
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'conversation-edit-input';
+            input.maxLength = 255;
+            input.value = c.title || '';
+            input.setAttribute('aria-label', '会话标题');
+            input.addEventListener('keydown', event => {
+                if (event.key === 'Enter' && !event.isComposing) renameConversation(c.id, input.value);
+                if (event.key === 'Escape') {
+                    editingConversationId = null;
+                    renderConversations();
+                }
+            });
+            const actions = document.createElement('div');
+            actions.className = 'conversation-actions';
+            const saveBtn = document.createElement('button');
+            saveBtn.type = 'button';
+            saveBtn.className = 'conv-action-btn';
+            saveBtn.textContent = '保存';
+            saveBtn.onclick = () => renameConversation(c.id, input.value);
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'conv-action-btn';
+            cancelBtn.textContent = '取消';
+            cancelBtn.onclick = () => {
+                editingConversationId = null;
+                renderConversations();
+            };
+            actions.appendChild(saveBtn);
+            actions.appendChild(cancelBtn);
+            row.appendChild(input);
+            row.appendChild(actions);
+        } else if (pendingDeleteConversationId === c.id) {
+            const label = document.createElement('span');
+            label.className = 'conversation-confirm-label';
+            label.textContent = '删除“' + (c.title || '未命名会话') + '”？';
+            const actions = document.createElement('div');
+            actions.className = 'conversation-actions';
+            const confirmBtn = document.createElement('button');
+            confirmBtn.type = 'button';
+            confirmBtn.className = 'conv-action-btn danger';
+            confirmBtn.textContent = '确认';
+            confirmBtn.onclick = () => deleteConversation(c.id);
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'conv-action-btn';
+            cancelBtn.textContent = '取消';
+            cancelBtn.onclick = () => {
+                pendingDeleteConversationId = null;
+                renderConversations();
+            };
+            actions.appendChild(confirmBtn);
+            actions.appendChild(cancelBtn);
+            row.appendChild(label);
+            row.appendChild(actions);
+        } else {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'conversation-item' + (c.id === currentConversationId ? ' active' : '');
+            item.textContent = c.title || '未命名会话';
+            item.onclick = () => loadConversation(c.id);
+            const actions = document.createElement('div');
+            actions.className = 'conversation-actions';
+            const renameBtn = document.createElement('button');
+            renameBtn.type = 'button';
+            renameBtn.className = 'conv-action-btn';
+            renameBtn.setAttribute('aria-label', '重命名会话');
+            renameBtn.textContent = '改名';
+            renameBtn.onclick = () => {
+                if (isStreaming || isUploading) return;
+                pendingDeleteConversationId = null;
+                editingConversationId = c.id;
+                renderConversations();
+            };
+            const deleteBtn = document.createElement('button');
+            deleteBtn.type = 'button';
+            deleteBtn.className = 'conv-action-btn';
+            deleteBtn.setAttribute('aria-label', '删除会话');
+            deleteBtn.textContent = '删';
+            deleteBtn.onclick = () => {
+                if (isStreaming || isUploading) return;
+                editingConversationId = null;
+                pendingDeleteConversationId = c.id;
+                renderConversations();
+            };
+            actions.appendChild(renameBtn);
+            actions.appendChild(deleteBtn);
+            row.appendChild(item);
+            row.appendChild(actions);
+        }
+        container.appendChild(row);
+    }
+}
+
+async function renameConversation(id, rawTitle) {
+    if (isStreaming || isUploading) return;
+    const title = String(rawTitle || '').trim();
+    if (!title) {
+        taskStatus('会话标题不能为空。');
+        return;
+    }
+    const revision = viewRevision;
+    try {
+        await responseJSON(await fetch(modeURL(libraryURL('/api/conversations/' + encodeURIComponent(id))), {
+            method: 'PATCH',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({title}),
+        }));
+        if (revision !== viewRevision) return;
+        editingConversationId = null;
+        taskStatus('已更新会话标题');
+        await loadConversations();
+    } catch (err) {
+        if (revision === viewRevision) taskStatus('重命名失败：' + err.message);
+    }
+}
+
+async function deleteConversation(id) {
+    if (isStreaming || isUploading) return;
+    const revision = viewRevision;
+    try {
+        await responseJSON(await fetch(modeURL(libraryURL('/api/conversations/' + encodeURIComponent(id))), {
+            method: 'DELETE',
+        }));
+        if (revision !== viewRevision) return;
+        pendingDeleteConversationId = null;
+        if (currentConversationId === id) {
+            currentConversationId = null;
+            lastAttempt = null;
+            document.getElementById('retry').hidden = true;
+            document.getElementById('chat').replaceChildren();
+        }
+        taskStatus('已删除会话');
+        await loadConversations();
+    } catch (err) {
+        if (revision === viewRevision) taskStatus('删除会话失败：' + err.message);
+    }
+}
+
 async function loadConversations() {
     const revision = viewRevision;
     try {
         const conversations = await responseJSON(await fetch(modeURL(libraryURL('/api/conversations'))));
         if (revision !== viewRevision) return;
-        const container = document.getElementById('conversations');
-        container.replaceChildren();
-        for (const c of conversations) {
-            const item = document.createElement('button');
-            item.className = 'conversation-item' + (c.id === currentConversationId ? ' active' : '');
-            item.textContent = c.title || '未命名会话';
-            item.onclick = () => loadConversation(c.id);
-            container.appendChild(item);
-        }
+        cachedConversations = Array.isArray(conversations) ? conversations : [];
+        if (!cachedConversations.some(c => c.id === editingConversationId)) editingConversationId = null;
+        if (!cachedConversations.some(c => c.id === pendingDeleteConversationId)) pendingDeleteConversationId = null;
+        renderConversations();
     } catch (err) {
         console.error('Failed to load conversations:', err);
     }
@@ -353,6 +497,8 @@ function newChat() {
     if (isStreaming || isUploading) return;
     viewRevision++;
     lastAttempt = null;
+    editingConversationId = null;
+    pendingDeleteConversationId = null;
     taskStatus("就绪");
     document.getElementById("retry").hidden = true;
     currentConversationId = null;

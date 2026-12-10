@@ -168,6 +168,9 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 		{"GET", "/knowledge/sources/KB-1234567890abcdef"},
 		{"DELETE", "/knowledge/sources/KB-1234567890abcdef"},
 		{"GET", "/modes"},
+		{"PATCH", "/conversations/11111111-1111-1111-1111-111111111111"},
+		{"DELETE", "/conversations/11111111-1111-1111-1111-111111111111"},
+		{"GET", "/conversations/11111111-1111-1111-1111-111111111111/messages"},
 	} {
 		r := httptest.NewRequest(route.method, "/api"+route.path, strings.NewReader("{}"))
 		w := httptest.NewRecorder()
@@ -175,6 +178,18 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), route.path) {
 			t.Fatalf("route failed: %s %s %d", route.method, route.path, w.Code)
 		}
+	}
+	convDisallowed := httptest.NewRecorder()
+	handler.ServeHTTP(convDisallowed, httptest.NewRequest("POST", "/api/conversations/11111111-1111-1111-1111-111111111111", nil))
+	if convDisallowed.Code != 405 || convDisallowed.Header().Get("Allow") != "PATCH, DELETE" {
+		t.Fatalf("unexpected conversation method handling: %d %q", convDisallowed.Code, convDisallowed.Header().Get("Allow"))
+	}
+	convCrossOrigin := httptest.NewRequest("DELETE", "/api/conversations/11111111-1111-1111-1111-111111111111", nil)
+	convCrossOrigin.Header.Set("Origin", "https://other.example")
+	convCrossRec := httptest.NewRecorder()
+	handler.ServeHTTP(convCrossRec, convCrossOrigin)
+	if convCrossRec.Code != 403 {
+		t.Fatalf("cross-origin conversation delete accepted: %d", convCrossRec.Code)
 	}
 	disallowed := httptest.NewRecorder()
 	handler.ServeHTTP(disallowed, httptest.NewRequest("POST", "/api/knowledge/sources/KB-1234567890abcdef", nil))

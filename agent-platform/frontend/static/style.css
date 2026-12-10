@@ -278,3 +278,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .message-actions { display: flex; gap: .5rem; margin-top: .65rem; flex-wrap: wrap; }
 .msg-action-btn { padding: .28rem .65rem; font-size: .78rem; background: #20262e; color: #c9d4e0; border: 1px solid #44505f; border-radius: 6px; }
 .msg-action-btn:hover { background: #2d3642; }
+.conversation-row { display: flex; align-items: center; gap: .3rem; margin-bottom: .25rem; border-radius: 8px; padding: .2rem .25rem; }
+.conversation-row:hover { background: #252525; }
+.conversation-row.active { background: #1a5fb4; }
+.conversation-row .conversation-item { flex: 1; min-width: 0; margin-bottom: 0; padding: .5rem; }
+.conversation-row .conversation-item:hover, .conversation-row .conversation-item.active { background: transparent; }
+.conversation-actions { display: flex; gap: .2rem; flex-shrink: 0; }
+.conv-action-btn { padding: .22rem .42rem; font-size: .74rem; background: #2b313a; color: #cfd8e3; border: 1px solid #444e5c; border-radius: 5px; }
+.conv-action-btn:hover { background: #3b4452; }
+.conv-action-btn.danger { background: #8c2323; border-color: #a82b2b; color: #fff; }
+.conv-action-btn.danger:hover { background: #a82b2b; }
+.conversation-edit-input { flex: 1; min-width: 0; padding: .3rem .45rem; font-size: .82rem; border-radius: 6px; }
+.conversation-confirm-label { flex: 1; min-width: 0; font-size: .8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: .25rem; }

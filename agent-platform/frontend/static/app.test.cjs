@@ -26,7 +26,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample, buildMarkdownExport, exportMarkdown})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample, buildMarkdownExport, exportMarkdown, loadConversations})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -510,4 +510,45 @@ test('completed assistant reply supports one-click copy and Markdown export', as
     assert.match(exported, /AI 报价审阅 Agent/);
     assert.match(exported, /qwen3\.5:4b（18\.5s）/);
     assert.match(exported, /### 总体判断/);
+});
+
+test('sidebar supports inline conversation rename and two-step delete clearing active chat', async () => {
+    const {api, context, document} = setup();
+    let conversations = [{id: 'conv-1', title: '旧标题'}];
+    const calls = [];
+    context.fetch = async (url, options = {}) => {
+        const method = options.method || 'GET';
+        calls.push(method + ' ' + url);
+        if (method === 'PATCH') {
+            const body = JSON.parse(options.body);
+            conversations = [{id: 'conv-1', title: body.title}];
+            return {ok: true, json: async () => conversations[0]};
+        }
+        if (method === 'DELETE') {
+            conversations = [];
+            return {ok: true, json: async () => ({success: true, id: 'conv-1'})};
+        }
+        return {ok: true, json: async () => conversations};
+    };
+    vm.runInContext('currentConversationId = "conv-1"', context);
+    api.addMessage('历史内容', 'user');
+    await api.loadConversations();
+
+    const list = document.getElementById('conversations');
+    assert.equal(list.children.length, 1);
+    // 点击“改名”进入内联编辑，修改后点“保存”。
+    list.children[0].children[1].children[0].onclick();
+    list.children[0].children[0].value = '归档后的会话';
+    await list.children[0].children[1].children[0].onclick();
+    assert(calls.includes('PATCH /api/conversations/conv-1'));
+    assert.equal(list.children[0].children[0].textContent, '归档后的会话');
+
+    // 点击“删”仅进入确认态，不直接发送 DELETE。
+    list.children[0].children[1].children[1].onclick();
+    assert.equal(calls.filter(c => c.startsWith('DELETE ')).length, 0);
+    await list.children[0].children[1].children[0].onclick();
+    assert(calls.includes('DELETE /api/conversations/conv-1'));
+    assert.equal(list.children.length, 0);
+    assert.equal(vm.runInContext('currentConversationId', context), null);
+    assert.equal(document.getElementById('chat').children.length, 0);
 });
