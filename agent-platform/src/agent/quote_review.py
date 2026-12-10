@@ -8,33 +8,45 @@ from src.agent.nodes import create_llm
 from src.agent.state import AgentState
 from src.config import Config, resolve_llm_target
 
-EXTRACT_PROMPT = """你是报价审阅 Agent 的分析阶段。只从用户提供的内容中提取：
-项目目标、交付项、数量或工时、金额、工期、付款节点、修改范围、前置条件和未说明事项。
-不得补造价格或把推测当事实。用简短要点输出，供下一阶段审阅。"""
+EXTRACT_PROMPT = """你是报价审阅 Agent 的拆解阶段。只从用户原文中简明提取事实要点：
+项目目标、交付项、数量或工时、分项金额与总价、工期、付款节点、修改约定、反馈期限和未说明事项。
+未提到的项目直接写“未说明”；不写风险分析、不写建议、不补造价格。"""
 
-REVIEW_PROMPT = """你是面向自由职业者的报价审阅 Agent。基于原始需求和分析阶段提取的要点，检查报价是否清楚且可执行。
-重点检查：需求与交付项是否对应、范围和排除项是否明确、修改次数和验收标准、工期及依赖、付款节点、金额总计是否需要核算。
-证据边界优先于建议数量：以用户原始消息为唯一事实来源；第一阶段提取内容可能有遗漏或推断，不能当作用户原话。每项风险必须引用原始消息中的依据；未提到的内容只能标为“报价未说明”，不得声称用户明确提及，也不要推断用户需要某项功能。
-不要根据行业常见做法扩展需求。除非用户明确提及，不要引入 CMS、SEO、移动端适配、域名、服务器、第三方授权、税费或维护服务。
-区分已知信息、风险推断和建议，避免使用“必须”“无法回款”等绝对断言。不得编造市场价、付款比例、修改轮数、日期、维护期或法律条款；需要示例时用占位符并标注待双方确认。
-建议只针对已发现的缺口；不要加入泛化行业清单。金额算术正确时，仍提醒发送前人工核对报价单总价。输出：总体判断、缺失/风险项（按优先级）、针对性占位条款建议、发送前核对清单。
-如无法可靠核算金额，明确要求人工复核；不提供未经核实的财务或法律结论。"""
+REVIEW_PROMPT = """你是面向自由职业者的报价审阅 Agent。基于用户原文与第一阶段提取要点，检查报价是否清楚且可执行。
+重点检查：需求与交付项是否对应、范围与排除项是否明确、修改次数与验收标准、工期与客户反馈期限、付款节点、分项金额之和与总价是否一致。
+证据边界优先：以用户原文为唯一事实来源；第一阶段提取内容仅供参考，不能当作用户原话。每项风险必须引用原文依据；未提到的内容标为“报价未说明”，不扩展用户未提及的功能。
+除非用户明确提及，不要引入 CMS、SEO、移动端适配、域名、服务器、第三方授权、税费或维护服务。
+区分已知事实、风险推断与建议，避免“必须”“无法回款”等绝对断言。不得编造市场价、具体付款比例（如 30%、50%）、具体修改轮数、日期、维护期或法律条款；示例条款必须使用占位符（如 [X]%、[N] 轮、[M] 个工作日）并标明待双方确认。
+若分项金额合计与总价不同，先列出分项相加之和并明确指出合计不一致；若报价未提供金额或交付清单不足，明确指出未提供金额、交付范围不足，应先补充需求后再报价，绝不猜测价格。
+金额算术正确时也提醒发送前人工核对总价；无法可靠核算时明确要求人工复核，不提供未经核实的财务或法律结论。
+按以下四节简明输出，不重复摘抄大段原文：总体判断、缺失/风险项（按优先级）、针对性占位条款建议、发送前核对清单。"""
+
+
+def _is_local_ollama(base_url: str) -> bool:
+    return "127.0.0.1" in base_url or "localhost" in base_url
 
 
 def create_quote_review_graph(base_url="http://localhost:11434/v1", model="qwen3.5:4b"):
-    target = resolve_llm_target(
-        Config.from_env(), base_url=base_url, model=model, agent_id="quote-review"
+    cfg = Config.from_env()
+    target = resolve_llm_target(cfg, base_url=base_url, model=model, agent_id="quote-review")
+    default_effort = cfg.llm_reasoning_effort.strip() or (
+        "none" if _is_local_ollama(target.base_url) else ""
     )
-    llm = (
-        create_llm(
+    if target.routed:
+        llm = create_llm(
             target.base_url,
             target.model,
             api_key=target.api_key,
             output_tokens=target.output_tokens,
+            reasoning_effort=default_effort or None,
         )
-        if target.routed
-        else create_llm(target.base_url, target.model)
-    )
+    elif default_effort:
+        try:
+            llm = create_llm(target.base_url, target.model, reasoning_effort=default_effort)
+        except TypeError:
+            llm = create_llm(target.base_url, target.model)
+    else:
+        llm = create_llm(target.base_url, target.model)
 
     async def extract(state: AgentState):
         messages, removed = fit_messages(

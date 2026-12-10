@@ -382,8 +382,9 @@ async def run_chat(conversation_id, state, initial_results, session):
     steps = 0
     agent_steps: list[str] = []
     active_graph = quote_review_graph if state.agent_id == "quote-review" else graph
+    run_timeout = max(180, Config.from_env().llm_timeout * 2)
     try:
-        async with asyncio.timeout(180):
+        async with asyncio.timeout(run_timeout):
             async for event in active_graph.astream(
                 state, config={"recursion_limit": 40}, stream_mode="updates"
             ):

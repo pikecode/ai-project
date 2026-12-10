@@ -27,16 +27,28 @@ def create_llm(
     model="qwen3.5:4b",
     api_key=None,
     output_tokens=None,
+    timeout=None,
+    reasoning_effort=None,
 ):
     cfg = Config.from_env()
+    request_timeout = cfg.llm_timeout if timeout is None else timeout
+    if not 10 <= request_timeout <= 300:
+        raise ValueError("LLM_TIMEOUT 必须在 10 到 300 秒之间")
+    effort = cfg.llm_reasoning_effort.strip() if reasoning_effort is None else reasoning_effort
+    kwargs = {}
+    if effort:
+        if effort not in {"none", "low", "medium", "high"}:
+            raise ValueError("LLM_REASONING_EFFORT 仅支持 none、low、medium、high")
+        kwargs["extra_body"] = {"reasoning_effort": effort}
     return ChatOpenAI(
         model=model,
         base_url=base_url,
         api_key=api_key or cfg.llm_api_key or "ollama",
-        timeout=120,
+        timeout=request_timeout,
         max_retries=0,
         temperature=0.1,
         max_tokens=output_tokens or cfg.output_tokens,
+        **kwargs,
     )
 
 
