@@ -944,8 +944,7 @@ async def extract_pdf(request: PDFExtractRequest):
     return checked_result(await PDFTool().execute(request.source, max_pages=request.max_pages))
 
 
-@app.get("/modes")
-async def modes_info():
+def _build_modes_payload() -> dict:
     settings = Config.from_env()
     routes = public_mode_models(settings)
     data = list_modes()
@@ -957,7 +956,44 @@ async def modes_info():
         route_key = f"agent:{agent['id']}"
         agent["model"] = routes.get(route_key, settings.llm_model)
         agent["routed_model"] = route_key in routes
+        stage_models = {}
+        for stage in agent.get("stages", []):
+            stage_key = f"agent:{agent['id']}:{stage['id']}"
+            if stage_key in routes:
+                stage_models[stage["id"]] = routes[stage_key]
+        if stage_models:
+            agent["stage_models"] = stage_models
     return data
+
+
+@app.get("/modes")
+async def modes_info():
+    return _build_modes_payload()
+
+
+@app.post("/modes/reload")
+async def reload_modes():
+    global agent_graphs, quote_review_graph
+    settings = config or Config.from_env()
+    try:
+        discovered = discover_agents()
+        compiled = {
+            agent_id: create_workflow_agent_graph(
+                spec, base_url=settings.llm_base_url, model=settings.llm_model
+            )
+            for agent_id, spec in discovered.items()
+        }
+        payload = _build_modes_payload()
+    except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, f"热重载 Skill/Agent 配置失败：{exc}") from exc
+    agent_graphs = compiled
+    quote_review_graph = agent_graphs.get("quote-review")
+    return {
+        **payload,
+        "reloaded": True,
+        "skills_count": len(payload["skills"]),
+        "agents_count": len(payload["agents"]),
+    }
 
 
 @app.get("/runtime")

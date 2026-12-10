@@ -29,7 +29,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample, launchStarter, filterConversations, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, switchSkillMode, fillSkillExample, launchStarter, filterConversations, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -844,4 +844,63 @@ test('high-risk approval event renders inline card and resumes stream on user ap
     const approvalRow = details.children[1].children.find(row => row.textContent.includes('人工审批'));
     assert.ok(approvalRow);
     assert.match(approvalRow.textContent, /已批准 write_file/);
+});
+
+test('capabilities workbench renders skill/agent cards and supports hot reload', async () => {
+    const {api, context, document} = setup();
+    const calls = [];
+    context.fetch = async (url, options = {}) => {
+        calls.push((options.method || 'GET') + ' ' + url);
+        if (url === '/api/modes/reload') {
+            return {
+                ok: true,
+                json: async () => ({
+                    reloaded: true,
+                    skills_count: 1,
+                    agents_count: 1,
+                    skills: [{
+                        id: 'project-research',
+                        type: 'skill',
+                        label: '项目调研 Skill',
+                        description: '渐进式加载项目调研流程',
+                        example: '帮我调研一个产品',
+                        disclosure: 'progressive',
+                        allowed_tools: ['web_search'],
+                        files: ['SKILL.md', 'examples/idea-brief.md'],
+                        triggers: ['项目调研', '最小验证计划'],
+                        model: 'qwen3.5:4b',
+                    }],
+                    agents: [{
+                        id: 'contract-review',
+                        type: 'agent',
+                        label: '合同审阅 Agent',
+                        description: '两阶段合同审阅',
+                        example: '审阅协议草稿',
+                        stages: [{id: 'extract', label: '拆解'}, {id: 'review', label: '审阅'}],
+                        verifiers: ['required_sections'],
+                        max_revisions: 1,
+                        model: 'qwen3.5:4b',
+                    }],
+                }),
+            };
+        }
+        return {ok: true, json: async () => []};
+    };
+
+    await api.reloadModes();
+    assert(calls.includes('POST /api/modes/reload'));
+    assert.match(document.getElementById('capabilities-status').textContent, /已热重载：1 个 Skill，1 个 Agent/);
+
+    const agentCards = document.getElementById('agent-cards');
+    const skillCards = document.getElementById('skill-cards');
+    assert.equal(agentCards.children.length, 1);
+    assert.equal(skillCards.children.length, 1);
+    assert.match(collectText(agentCards.children[0]), /合同审阅 Agent.*拆解 → 审阅/);
+    assert.match(collectText(skillCards.children[0]), /渐进式按需加载.*项目调研 · 最小验证计划/);
+
+    // 点击 Agent 卡片上的“立即试用”切换到该 Agent 并填入示例。
+    const tryBtn = agentCards.children[0].children.find(el => el.className === 'cap-footer').children[0];
+    tryBtn.onclick();
+    assert.equal(vm.runInContext('currentAgent', context), 'contract-review');
+    assert.equal(document.getElementById('message').value, '审阅协议草稿');
 });

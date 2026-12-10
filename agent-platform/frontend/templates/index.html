@@ -67,6 +67,15 @@
                     </svg>
                     <span>知识库</span>
                 </button>
+                <button type="button" class="tab" onclick="switchTab('capabilities')">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                        <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                        <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                        <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+                    </svg>
+                    <span>能力目录</span>
+                </button>
             </nav>
 
             <div class="library-control">
@@ -297,6 +306,39 @@
                                 </div>
                             </details>
                         </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="capabilities-tab" class="tab-content" aria-label="Skill 与 Agent 能力目录">
+            <div class="capabilities-panel">
+                <div class="capabilities-inner">
+                    <div class="knowledge-head">
+                        <div>
+                            <h2>Skill 与 Agent 能力目录</h2>
+                            <p class="help-text">自动扫描本地 skills/ 与 agents/ 声明式目录，支持渐进式按需加载、确定性核验闭环与一键热重载。</p>
+                        </div>
+                        <div class="cap-head-actions">
+                            <span id="capabilities-status" class="status-note" role="status"></span>
+                            <button type="button" id="reload-modes-btn" class="secondary-btn compact-btn" onclick="reloadModes()">热重载配置</button>
+                        </div>
+                    </div>
+
+                    <div class="cap-section">
+                        <div class="cap-section-head">
+                            <h3>多阶段 Workflow Agent</h3>
+                            <span class="help-text">声明式阶段流水线 · 确定性核验与自动修正 · 支持分阶段模型路由</span>
+                        </div>
+                        <div id="agent-cards" class="cap-grid"></div>
+                    </div>
+
+                    <div class="cap-section">
+                        <div class="cap-section-head">
+                            <h3>声明式 Skill</h3>
+                            <span class="help-text">支持普通模式触发词自动路由与渐进式按需读取参考文档</span>
+                        </div>
+                        <div id="skill-cards" class="cap-grid"></div>
                     </div>
                 </div>
             </div>
