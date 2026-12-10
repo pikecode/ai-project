@@ -25,6 +25,8 @@ class Config:
     mcp_servers: str = ""
     context_tokens: int = 16384
     output_tokens: int = 1024
+    llm_timeout: int = 120
+    llm_reasoning_effort: str = ""
     agent_profile: str = "general"
     vision_model: str = "llava"
     database_url: str = "sqlite:///./agent.db"

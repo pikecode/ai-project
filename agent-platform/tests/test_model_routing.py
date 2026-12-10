@@ -84,7 +84,7 @@ async def test_graphs_route_to_mode_specific_models(monkeypatch):
     )
     created = []
 
-    def fake_create_llm(base_url, model, api_key=None, output_tokens=None):
+    def fake_create_llm(base_url, model, api_key=None, output_tokens=None, **kwargs):
         created.append(model)
         return FakeModel(model)
 

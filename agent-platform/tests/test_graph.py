@@ -3,7 +3,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from src.agent import graph as graph_module
 from src.agent.context import ContextLimitError
-from src.agent.nodes import execute_node, plan_node
+from src.agent.nodes import create_llm, execute_node, plan_node
 from src.agent.quote_review import create_quote_review_graph
 from src.agent.state import AgentState
 from src.tools.base import BaseTool, registry
@@ -265,3 +265,20 @@ async def test_openai_compatible_client_with_real_graph(monkeypatch):
     assert payloads[0]["tools"][0]["function"]["name"] == "sample"
     assert payloads[1]["messages"][-1]["role"] == "tool"
     assert payloads[1]["messages"][-1]["tool_call_id"] == "native-1"
+
+
+def test_create_llm_respects_and_validates_llm_timeout(monkeypatch):
+    monkeypatch.setenv("LLM_TIMEOUT", "180")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+    llm = create_llm()
+    assert llm.request_timeout == 180
+    assert llm.extra_body == {"reasoning_effort": "none"}
+
+    monkeypatch.setenv("LLM_TIMEOUT", "5")
+    with pytest.raises(ValueError, match="LLM_TIMEOUT"):
+        create_llm()
+
+    monkeypatch.setenv("LLM_TIMEOUT", "120")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "invalid")
+    with pytest.raises(ValueError, match="LLM_REASONING_EFFORT"):
+        create_llm()
