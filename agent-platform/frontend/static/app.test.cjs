@@ -23,10 +23,10 @@ function setup() {
         }
     };
     class FormData { append() {} }
-    const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, console,
+    const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample, buildMarkdownExport, exportMarkdown})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -462,4 +462,52 @@ test('knowledge import sends replace_existing when checkbox is checked and shows
     await api.importKnowledge();
     assert.equal(importPayload.replace_existing, true);
     assert.match(document.getElementById('knowledge-file-status').textContent, /已替换旧版 2 个片段/);
+});
+
+test('completed assistant reply supports one-click copy and Markdown export', async () => {
+    const {api, context, document} = setup();
+    let copied = null;
+    let revoked = null;
+    let clickedLink = null;
+    context.navigator = {clipboard: {writeText: async text => { copied = text; }}};
+    context.URL = {
+        createObjectURL: () => 'blob:mock-report',
+        revokeObjectURL: url => { revoked = url; },
+    };
+    const origCreate = document.createElement;
+    document.createElement = tag => {
+        const el = origCreate(tag);
+        if (tag === 'a') el.click = () => { clickedLink = el; };
+        return el;
+    };
+    document.getElementById('skill-mode').value = 'agent:quote-review';
+    api.switchSkillMode();
+    document.getElementById('message').value = '审阅报价';
+    const trace = {model: 'qwen3.5:4b', mode: 'agent:quote-review', knowledge_base: 'daily', duration_ms: 18500, steps: 2, tools: []};
+    context.fetch = async url => {
+        if (url.startsWith('/api/conversations')) return {ok: true, json: async () => []};
+        return {
+            ok: true,
+            body: stream('data: ' + JSON.stringify({type: 'done', response: '### 总体判断\n建议补充条款。', conversation_id: 'q1', trace}) + '\n\n'),
+        };
+    };
+    await api.send();
+    const bubble = document.getElementById('chat').children[1];
+    const bar = bubble.children.find(child => child.className === 'message-actions');
+    assert.ok(bar);
+    assert.equal(bar.children[0].textContent, '复制内容');
+    assert.equal(bar.children[1].textContent, '导出 .md');
+
+    await bar.children[0].onclick();
+    assert.equal(copied, '### 总体判断\n建议补充条款。');
+    assert.equal(bar.children[0].textContent, '已复制');
+
+    bar.children[1].onclick();
+    assert.ok(clickedLink);
+    assert.match(clickedLink.download, /^quote-review-\d{8}-\d{6}\.md$/);
+    assert.equal(revoked, 'blob:mock-report');
+    const exported = api.buildMarkdownExport('### 总体判断\n建议补充条款。', trace);
+    assert.match(exported, /AI 报价审阅 Agent/);
+    assert.match(exported, /qwen3\.5:4b（18\.5s）/);
+    assert.match(exported, /### 总体判断/);
 });
