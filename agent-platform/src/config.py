@@ -28,6 +28,9 @@ class Config:
     llm_timeout: int = 120
     llm_reasoning_effort: str = ""
     require_tool_approval: bool = True
+    web_search_provider: str = "auto"
+    web_search_api_key: str = ""
+    searxng_base_url: str = ""
     agent_profile: str = "general"
     vision_model: str = "llava"
     database_url: str = "sqlite:///./agent.db"
@@ -139,6 +142,23 @@ def resolve_llm_target(
         output_tokens=int(matched.get("output_tokens") or cfg.output_tokens),
         routed=True,
     )
+
+
+def active_web_search_provider(config: Config | None = None) -> str:
+    """返回当前生效的联网搜索引擎标识（脱敏，绝不暴露密钥）。"""
+    cfg = config or Config.from_env()
+    provider = (cfg.web_search_provider or "auto").strip().lower()
+    if provider != "auto":
+        return provider
+    if os.getenv("TAVILY_API_KEY", "").strip():
+        return "tavily"
+    if os.getenv("BOCHA_API_KEY", "").strip():
+        return "bocha"
+    if os.getenv("SERPER_API_KEY", "").strip():
+        return "serper"
+    if cfg.searxng_base_url.strip():
+        return "searxng"
+    return "bing_rss"
 
 
 def public_mode_models(config: Config | None = None) -> dict[str, str]:

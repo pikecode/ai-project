@@ -33,7 +33,13 @@ from src.agent.skills import discover_agents, get_agent, get_skill, list_modes
 from src.agent.state import AgentState
 from src.agent.workflow import create_workflow_agent_graph
 from src.api.knowledge import router as knowledge_router
-from src.config import Config, public_mode_models, resolve_llm_target, workspace_path
+from src.config import (
+    Config,
+    active_web_search_provider,
+    public_mode_models,
+    resolve_llm_target,
+    workspace_path,
+)
 from src.models.database import (
     Conversation,
     Message,
@@ -55,6 +61,7 @@ from src.tools.sql import init_sql_tool
 from src.tools.vision import init_vision_tool
 from src.tools.visualize import init_visualization_tool
 from src.tools.weather import init_weather_tool
+from src.tools.web_fetch import init_web_fetch_tool
 from src.tools.web_search import init_web_search_tool
 
 logger = logging.getLogger(__name__)
@@ -74,6 +81,7 @@ class ChatRequest(BaseModel):
     conversation_id: UUID | None = None
     retry: bool = False
     attachment: str | None = Field(default=None, max_length=255)
+    enable_web_search: bool = False
 
     @field_validator("message")
     @classmethod
@@ -136,6 +144,7 @@ async def lifespan(app: FastAPI):
     init_vision_tool()
     init_weather_tool()
     init_web_search_tool()
+    init_web_fetch_tool()
     init_pdf_tool()
     init_skill_resource_tool()
     if config.smtp_host:
@@ -343,6 +352,7 @@ async def prepare_chat(request: ChatRequest, session: AsyncSession):
             knowledge_base=request.knowledge_base,
             skill_id=request.skill_id,
             agent_id=request.agent_id,
+            enable_web_search=request.enable_web_search,
             require_approval=Config.from_env().require_tool_approval,
         ),
         initial_results,
@@ -1011,6 +1021,7 @@ async def runtime_info():
         "context_tokens": settings.context_tokens,
         "output_tokens": settings.output_tokens,
         "agent_profile": settings.agent_profile,
+        "web_search_provider": active_web_search_provider(settings),
         "tool_protocol": "native",
         "code_execution": False,
     }

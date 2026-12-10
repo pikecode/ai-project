@@ -18,6 +18,7 @@ class AgentState(BaseModel):
     skill_id: str | None = None
     auto_routed_skill: str | None = None
     skill_disclosure: str | None = None
+    enable_web_search: bool = False
     agent_id: str | None = None
     review_notes: str | None = None
     agent_step: str | None = None

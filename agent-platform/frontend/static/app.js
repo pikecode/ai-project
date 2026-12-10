@@ -266,6 +266,8 @@ function switchSkillMode() {
     document.getElementById('mode-description').textContent = mode ? (mode.description || '') + modelHint : '';
     const exampleBtn = document.getElementById('fill-example-btn');
     if (exampleBtn) exampleBtn.hidden = !mode || !mode.example;
+    const webBtn = document.getElementById('web-search-toggle');
+    if (webBtn) webBtn.disabled = Boolean(currentAgent);
     newChat();
 }
 function fillSkillExample() {
@@ -308,7 +310,20 @@ let pendingDeleteConversationId = null;
 let isStreaming = false;
 let isUploading = false;
 let selectedFileUrl = null;
+let webSearchEnabled = false;
 let activeController = null;
+
+function toggleWebSearch() {
+    if (currentAgent) return false;
+    webSearchEnabled = !webSearchEnabled;
+    const btn = document.getElementById('web-search-toggle');
+    if (btn) {
+        btn.className = webSearchEnabled ? 'composer-tool-btn active' : 'composer-tool-btn';
+        if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-pressed', String(webSearchEnabled));
+    }
+    taskStatus(webSearchEnabled ? '已开启联网搜索（支持搜索与网页阅读）' : '已关闭联网搜索');
+    return webSearchEnabled;
+}
 let lastAttempt = null;
 
 function formatDuration(ms) {
@@ -909,7 +924,7 @@ async function consumeChatEvents(body, attempt) {
             updateMessage(attempt.assistant, event.content);
         }
         if (event.type === 'tool_call') {
-            const labels = {knowledge_search: '检索知识库', read_file: '读取文件', read_skill_resource: '读取 Skill 参考资料', sql_query: '查询数据库', pdf_extract: '提取 PDF', send_email: '发送邮件', write_file: '写入文件', http_request: '请求外部服务'};
+            const labels = {knowledge_search: '检索知识库', web_search: '联网搜索', web_fetch: '阅读网页', read_file: '读取文件', read_skill_resource: '读取 Skill 参考资料', sql_query: '查询数据库', pdf_extract: '提取 PDF', send_email: '发送邮件', write_file: '写入文件', http_request: '请求外部服务'};
             const statusMsg = '正在' + event.tools.map(t => labels[t.tool] || '使用工具').join('、') + '…';
             taskStatus(statusMsg);
             if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = statusMsg;
@@ -1002,7 +1017,7 @@ async function send(retry = false) {
         const response = await fetch('/api/chat/stream', {
             method: 'POST', headers: {'Content-Type': 'application/json'}, signal: activeController.signal,
             body: JSON.stringify({knowledge_base: currentKnowledgeBase, skill_id: currentSkill, agent_id: currentAgent, message: text, conversation_id: currentConversationId,
-                attachment: attempt.attachment, retry: retry && attempt.accepted})
+                attachment: attempt.attachment, enable_web_search: webSearchEnabled && !currentAgent, retry: retry && attempt.accepted})
         });
         if (!response.ok) {
             if (response.status === 409) attempt.canRetry = false;

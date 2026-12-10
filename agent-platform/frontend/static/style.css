@@ -1293,6 +1293,12 @@ pre:focus-visible {
     border-color: var(--border-strong);
 }
 
+.composer-tool-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: var(--accent);
+}
+
 .composer-shortcut {
     font-size: 0.74rem;
     color: var(--text-muted);

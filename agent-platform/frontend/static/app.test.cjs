@@ -29,7 +29,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, switchSkillMode, fillSkillExample, launchStarter, filterConversations, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, switchSkillMode, fillSkillExample, launchStarter, filterConversations, toggleWebSearch, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -903,4 +903,24 @@ test('capabilities workbench renders skill/agent cards and supports hot reload',
     tryBtn.onclick();
     assert.equal(vm.runInContext('currentAgent', context), 'contract-review');
     assert.equal(document.getElementById('message').value, '审阅协议草稿');
+});
+
+test('web search toggle sends enable_web_search in chat stream payload', async () => {
+    const {api, context, document} = setup();
+    assert.equal(api.toggleWebSearch(), true);
+    assert.equal(document.getElementById('web-search-toggle')['aria-pressed'], 'true');
+    document.getElementById('message').value = '查一下今天 AI 新闻';
+    let payload = null;
+    context.fetch = async (url, options = {}) => {
+        if (url.startsWith('/api/conversations')) return {ok: true, json: async () => []};
+        payload = JSON.parse(options.body);
+        return {
+            ok: true,
+            body: stream('data: ' + JSON.stringify({type: 'done', response: '已联网检索', conversation_id: 'w1'}) + '\n\n'),
+        };
+    };
+    await api.send();
+    assert.equal(payload.enable_web_search, true);
+    assert.equal(api.toggleWebSearch(), false);
+    assert.equal(document.getElementById('web-search-toggle')['aria-pressed'], 'false');
 });
