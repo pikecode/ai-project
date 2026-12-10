@@ -306,8 +306,32 @@ async def execute_node(state, profile="general"):
             allowed_set.add("read_skill_resource")
         allowed = frozenset(allowed_set)
     results, messages = [], []
+    rejected = state.approval_decision == "rejected"
+    rejection_msg = (
+        f"用户已拒绝执行该高风险操作（原因：{state.approval_reason}）"
+        if state.approval_reason
+        else "用户已拒绝执行该高风险操作，请向用户说明未执行并给出替代建议。"
+    )
     for call in state.tool_calls:
         name = call["tool"]
+        if rejected:
+            result = {"success": False, "rejected_by_user": True, "error": rejection_msg}
+            results.append(
+                {
+                    "tool": name,
+                    "success": False,
+                    "result": result,
+                    "error": rejection_msg,
+                }
+            )
+            messages.append(
+                ToolMessage(
+                    content=json.dumps(result, ensure_ascii=False),
+                    tool_call_id=call["id"],
+                    name=name,
+                )
+            )
+            continue
         tool = (
             get_knowledge_tool(state.knowledge_base)
             if name == "knowledge_search"
@@ -351,7 +375,14 @@ async def execute_node(state, profile="general"):
                 ensure_ascii=False,
             )
         messages.append(ToolMessage(content=content, tool_call_id=call["id"], name=name))
-    return {"messages": messages, "tool_results": results, "tool_calls": []}
+    return {
+        "messages": messages,
+        "tool_results": results,
+        "tool_calls": [],
+        "approval_decision": None,
+        "approval_reason": None,
+        "pending_approval_calls": [],
+    }
 
 
 def observe_node(state):

@@ -29,5 +29,9 @@ class AgentState(BaseModel):
     max_steps: int = Field(default=10, description="Maximum steps allowed")
     tool_calls: list[dict] = Field(default_factory=list, description="Tools to execute")
     tool_results: list[dict] = Field(default_factory=list, description="Tool execution results")
+    require_approval: bool = False
+    approval_decision: str | None = None
+    approval_reason: str | None = None
+    pending_approval_calls: list[dict] = Field(default_factory=list)
     final_answer: str | None = Field(default=None, description="Final answer to user")
     should_continue: bool = Field(default=True, description="Whether to continue execution")

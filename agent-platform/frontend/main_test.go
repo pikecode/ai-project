@@ -222,4 +222,16 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 			t.Fatalf("body limit: %s %d", route.path, w.Code)
 		}
 	}
+	for _, approvePath := range []string{"/api/chat/approve", "/api/chat/approve/stream"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("POST", approvePath, strings.NewReader(`{"approval_id":"1","decision":"approved"}`)))
+		if w.Code != 200 {
+			t.Fatalf("approve route failed: %s %d", approvePath, w.Code)
+		}
+		badMethod := httptest.NewRecorder()
+		handler.ServeHTTP(badMethod, httptest.NewRequest("GET", approvePath, nil))
+		if badMethod.Code != 405 {
+			t.Fatalf("approve route GET should be 405: %s %d", approvePath, badMethod.Code)
+		}
+	}
 }

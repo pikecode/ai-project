@@ -216,6 +216,17 @@ function appendTracePanel(element, trace) {
         body.appendChild(verifyLine);
     }
 
+    if (Array.isArray(trace.approvals) && trace.approvals.length) {
+        const approvalLine = document.createElement('div');
+        approvalLine.className = 'trace-row';
+        const items = trace.approvals.map(item => {
+            const label = item.decision === 'approved' ? '已批准' : '已拒绝';
+            return label + ' ' + (Array.isArray(item.tools) ? item.tools.join('、') : '');
+        });
+        approvalLine.textContent = '人工审批：' + items.join('；');
+        body.appendChild(approvalLine);
+    }
+
     if (Array.isArray(trace.tools) && trace.tools.length) {
         for (const tool of trace.tools) {
             const row = document.createElement('div');
@@ -651,6 +662,161 @@ function retryLast() {
     return send(true);
 }
 
+function renderApprovalCard(element, event, attempt) {
+    element.className = 'message assistant';
+    element.replaceChildren();
+    const card = document.createElement('div');
+    card.className = 'approval-card';
+
+    const title = document.createElement('div');
+    title.className = 'approval-title';
+    title.textContent = '需要人工确认高风险操作';
+    card.appendChild(title);
+
+    const desc = document.createElement('div');
+    desc.className = 'approval-desc';
+    desc.textContent = '助手计划执行以下可能产生外部影响或写入文件的操作，请核对参数后决定是否放行：';
+    card.appendChild(desc);
+
+    for (const item of event.tools || []) {
+        const box = document.createElement('div');
+        box.className = 'approval-tool';
+        const head = document.createElement('div');
+        head.className = 'approval-tool-head';
+        const label = document.createElement('strong');
+        label.textContent = item.label || item.tool || '高风险工具';
+        const name = document.createElement('code');
+        name.className = 'md-inline-code';
+        name.textContent = item.tool || '';
+        head.appendChild(label);
+        head.appendChild(name);
+        box.appendChild(head);
+
+        const pre = document.createElement('pre');
+        pre.className = 'approval-params';
+        pre.textContent = JSON.stringify(item.parameters || {}, null, 2);
+        box.appendChild(pre);
+        card.appendChild(box);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'approval-actions';
+    const approveBtn = document.createElement('button');
+    approveBtn.type = 'button';
+    approveBtn.className = 'primary-btn compact-btn';
+    approveBtn.textContent = '批准并继续';
+    const rejectBtn = document.createElement('button');
+    rejectBtn.type = 'button';
+    rejectBtn.className = 'secondary-btn compact-btn';
+    rejectBtn.textContent = '拒绝执行';
+
+    approveBtn.onclick = () => {
+        approveBtn.disabled = true;
+        rejectBtn.disabled = true;
+        return submitApproval(event.approval_id, 'approved', attempt);
+    };
+    rejectBtn.onclick = () => {
+        approveBtn.disabled = true;
+        rejectBtn.disabled = true;
+        return submitApproval(event.approval_id, 'rejected', attempt);
+    };
+
+    actions.appendChild(approveBtn);
+    actions.appendChild(rejectBtn);
+    card.appendChild(actions);
+    element.appendChild(card);
+
+    const chat = document.getElementById('chat');
+    chat.scrollTop = chat.scrollHeight;
+}
+
+async function consumeChatEvents(body, attempt) {
+    let completed = false;
+    let pausedForApproval = false;
+    await readEvents(body, event => {
+        if (event.knowledge_base && event.knowledge_base !== currentKnowledgeBase) throw new Error('响应知识库不匹配');
+        if (event.conversation_id) {
+            currentConversationId = event.conversation_id;
+            attempt.accepted = true;
+        }
+        if (event.type === 'thinking') {
+            taskStatus('模型正在思考…');
+            if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = '模型正在思考…';
+        }
+        if (event.type === 'agent_step') {
+            taskStatus(event.content);
+            if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = event.content + '…';
+        }
+        if (event.type === 'warning') showWarning(event.content);
+        if (event.type === 'message') {
+            attempt.assistant.className = 'message assistant';
+            updateMessage(attempt.assistant, event.content);
+        }
+        if (event.type === 'tool_call') {
+            const labels = {knowledge_search: '检索知识库', read_file: '读取文件', read_skill_resource: '读取 Skill 参考资料', sql_query: '查询数据库', pdf_extract: '提取 PDF', send_email: '发送邮件', write_file: '写入文件', http_request: '请求外部服务'};
+            const statusMsg = '正在' + event.tools.map(t => labels[t.tool] || '使用工具').join('、') + '…';
+            taskStatus(statusMsg);
+            if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = statusMsg;
+            if (event.tools.some(t => ['send_email', 'write_file', 'http_request'].includes(t.tool))) {
+                attempt.canRetry = false;
+            }
+        }
+        if (event.type === 'approval_required') {
+            pausedForApproval = true;
+            attempt.canRetry = false;
+            renderApprovalCard(attempt.assistant, event, attempt);
+            taskStatus('等待人工确认高风险操作…');
+        }
+        if (event.type === 'error') throw new Error(event.content);
+        if (event.type === 'done') {
+            completed = true;
+            attempt.assistant.className = 'message assistant';
+            updateMessage(attempt.assistant, event.response, event.trace || null, true);
+            taskStatus('已完成');
+        }
+    });
+    return {completed, pausedForApproval};
+}
+
+async function submitApproval(approvalId, decision, attempt) {
+    if (isStreaming || isUploading) return;
+    isStreaming = true;
+    activeController = new AbortController();
+    document.getElementById('send').disabled = true;
+    document.getElementById('uploadBtn').disabled = true;
+    document.getElementById('cancel').hidden = false;
+    document.getElementById('retry').hidden = true;
+    const statusText = decision === 'approved' ? '已批准，正在执行操作…' : '已拒绝，等待助手回应…';
+    attempt.assistant.className = 'message assistant is-thinking';
+    attempt.assistant.textContent = statusText;
+    taskStatus(statusText);
+    try {
+        const response = await fetch('/api/chat/approve/stream', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            signal: activeController.signal,
+            body: JSON.stringify({approval_id: approvalId, decision}),
+        });
+        if (!response.ok) await responseJSON(response);
+        const outcome = await consumeChatEvents(response.body, attempt);
+        if (!outcome.completed && !outcome.pausedForApproval) throw new Error('审批恢复未完成，连接已中断');
+        if (outcome.completed) lastAttempt = null;
+    } catch (err) {
+        const canceled = err.name === 'AbortError';
+        const message = canceled ? '已取消本次审批恢复。' : '审批恢复失败：' + err.message;
+        attempt.assistant.className = 'message assistant';
+        updateMessage(attempt.assistant, message);
+        taskStatus(message);
+    } finally {
+        isStreaming = false;
+        activeController = null;
+        document.getElementById('cancel').hidden = true;
+        document.getElementById('send').disabled = false;
+        document.getElementById('uploadBtn').disabled = false;
+        await loadConversations();
+    }
+}
+
 async function send(retry = false) {
     if (isStreaming || isUploading) return;
     const input = document.getElementById('message');
@@ -676,7 +842,6 @@ async function send(retry = false) {
     warning.textContent = '';
     warning.hidden = true;
     taskStatus('正在准备问题和附件…');
-    let completed = false;
     try {
         const response = await fetch('/api/chat/stream', {
             method: 'POST', headers: {'Content-Type': 'application/json'}, signal: activeController.signal,
@@ -687,50 +852,15 @@ async function send(retry = false) {
             if (response.status === 409) attempt.canRetry = false;
             await responseJSON(response);
         }
-        await readEvents(response.body, event => {
-            if (event.knowledge_base && event.knowledge_base !== currentKnowledgeBase) throw new Error('响应知识库不匹配');
-            if (event.conversation_id) {
-                currentConversationId = event.conversation_id;
-                attempt.accepted = true;
-            }
-            if (event.type === 'thinking') {
-                taskStatus('模型正在思考…');
-                if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = '模型正在思考…';
-            }
-            if (event.type === 'agent_step') {
-                taskStatus(event.content);
-                if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = event.content + '…';
-            }
-            if (event.type === 'warning') showWarning(event.content);
-            if (event.type === 'message') {
-                attempt.assistant.className = 'message assistant';
-                updateMessage(attempt.assistant, event.content);
-            }
-            if (event.type === 'tool_call') {
-                const labels = {knowledge_search: '检索知识库', read_file: '读取文件', sql_query: '查询数据库', pdf_extract: '提取 PDF', send_email: '发送邮件', write_file: '写入文件', http_request: '请求外部服务'};
-                const statusMsg = '正在' + event.tools.map(t => labels[t.tool] || '使用工具').join('、') + '…';
-                taskStatus(statusMsg);
-                if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = statusMsg;
-                if (event.tools.some(t => ['send_email', 'write_file', 'http_request'].includes(t.tool))) {
-                    attempt.canRetry = false;
-                }
-            }
-            if (event.type === 'error') throw new Error(event.content);
-            if (event.type === 'done') {
-                completed = true;
-                attempt.assistant.className = 'message assistant';
-                updateMessage(attempt.assistant, event.response, event.trace || null, true);
-                taskStatus('已完成');
-            }
-        });
-        if (!completed) throw new Error('任务未完成，连接已中断');
+        const outcome = await consumeChatEvents(response.body, attempt);
+        if (!outcome.completed && !outcome.pausedForApproval) throw new Error('任务未完成，连接已中断');
         if (input.value.trim() === text) {
             input.value = '';
             autoResizeComposer();
         }
         selectedFileUrl = null;
         document.getElementById('selected-file').textContent = '';
-        lastAttempt = null;
+        if (outcome.completed) lastAttempt = null;
     } catch (err) {
         const canceled = err.name === 'AbortError';
         if (!attempt.accepted && (canceled || err instanceof TypeError)) {
