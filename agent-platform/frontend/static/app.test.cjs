@@ -15,7 +15,10 @@ function setup() {
         set innerHTML(value) { throw new Error('Unexpected HTML rendering: ' + value); }
     }
     const elements = new Map();
+    const documentElement = new Element();
+    documentElement.getAttribute = key => documentElement[key] || null;
     const document = {
+        documentElement,
         createElement: () => new Element(),
         getElementById: id => {
             if (!elements.has(id)) elements.set(id, new Element());
@@ -26,7 +29,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample, buildMarkdownExport, exportMarkdown, loadConversations})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -587,4 +590,18 @@ test('multi-part files group into collapsible card and support atomic whole-file
     assert(calls.includes('DELETE /api/knowledge/files?filename=handbook.pdf'));
     assert.equal(list.children.length, 1);
     assert.match(document.getElementById('knowledge-sources-status').textContent, /共 2 个片段/);
+});
+
+test('theme toggle switches light and dark modes and persists preference', () => {
+    const {api, context, document} = setup();
+    const store = new Map();
+    context.localStorage = {
+        getItem: k => store.get(k) || null,
+        setItem: (k, v) => store.set(k, v),
+    };
+    assert.equal(api.toggleTheme(), 'dark');
+    assert.equal(document.documentElement.getAttribute('data-theme'), 'dark');
+    assert.equal(store.get('agent-platform-theme'), 'dark');
+    assert.equal(api.toggleTheme(), 'light');
+    assert.equal(document.documentElement.getAttribute('data-theme'), 'light');
 });

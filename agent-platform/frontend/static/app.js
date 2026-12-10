@@ -319,7 +319,8 @@ function renderConversations() {
     container.replaceChildren();
     for (const c of cachedConversations) {
         const row = document.createElement('div');
-        row.className = 'conversation-row' + (c.id === currentConversationId ? ' active' : '');
+        const editing = editingConversationId === c.id || pendingDeleteConversationId === c.id;
+        row.className = 'conversation-row' + (c.id === currentConversationId ? ' active' : '') + (editing ? ' editing' : '');
         if (editingConversationId === c.id) {
             const input = document.createElement('input');
             input.type = 'text';
@@ -1159,4 +1160,38 @@ async function searchKnowledge() {
         }
         if (!data.results?.length) target.textContent = '没有检索到相关资料。';
     } catch (err) { if (revision !== viewRevision) return; target.textContent = '检索失败：' + err.message; }
+}
+
+function applyTheme(theme) {
+    const next = theme === 'dark' ? 'dark' : 'light';
+    if (document.documentElement && typeof document.documentElement.setAttribute === 'function') {
+        document.documentElement.setAttribute('data-theme', next);
+    }
+    const btn = document.getElementById('theme-toggle');
+    if (btn && typeof btn.setAttribute === 'function') {
+        btn.setAttribute('aria-label', next === 'dark' ? '切换到浅色主题' : '切换到深色主题');
+        btn.setAttribute('title', next === 'dark' ? '切换到浅色主题' : '切换到深色主题');
+    }
+    try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem('agent-platform-theme', next);
+    } catch (err) {
+        // 忽略受限环境下的存储写入失败。
+    }
+    return next;
+}
+
+function toggleTheme() {
+    const current = (document.documentElement && typeof document.documentElement.getAttribute === 'function')
+        ? document.documentElement.getAttribute('data-theme')
+        : 'light';
+    return applyTheme(current === 'dark' ? 'light' : 'dark');
+}
+
+try {
+    if (typeof localStorage !== 'undefined') {
+        const savedTheme = localStorage.getItem('agent-platform-theme');
+        if (savedTheme === 'dark' || savedTheme === 'light') applyTheme(savedTheme);
+    }
+} catch (err) {
+    // 忽略受限环境下的存储读取失败。
 }
