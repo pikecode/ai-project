@@ -135,10 +135,16 @@ async def test_skill_mode_counts_skill_prompt_against_context_budget(monkeypatch
 
 
 async def test_quote_review_agent_runs_two_distinct_stages(monkeypatch):
+    full_review = (
+        "### 总体判断\n范围基本清楚，但付款和修改约定存在缺口。\n"
+        "### 缺失/风险项\n缺少修改次数与验收标准。\n"
+        "### 针对性占位条款建议\n建议明确 [N] 轮修改及分阶段付款条款。\n"
+        "### 发送前核对清单\n发送前人工核对总价与交付范围。"
+    )
     llm = FakeLLM(
         [
             AIMessage(content="范围：5 页官网；付款：验收后；缺少修改次数。"),
-            AIMessage(content="建议明确修改次数，并将付款拆成阶段节点。"),
+            AIMessage(content=full_review),
         ]
     )
     monkeypatch.setattr("src.agent.quote_review.create_llm", lambda *args: llm)
@@ -147,8 +153,10 @@ async def test_quote_review_agent_runs_two_distinct_stages(monkeypatch):
         AgentState(messages=[HumanMessage(content="审阅我的报价")], agent_id="quote-review")
     )
     assert result["review_notes"].startswith("范围：")
-    assert result["final_answer"] == "建议明确修改次数，并将付款拆成阶段节点。"
+    assert result["final_answer"] == full_review
     assert result["current_step"] == 2
+    assert result["verification"]["passed"] is True
+    assert result["verification"]["revisions"] == 0
 
 
 @pytest.mark.parametrize(

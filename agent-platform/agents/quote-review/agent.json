@@ -1,0 +1,30 @@
+{
+  "label": "AI 报价审阅 Agent",
+  "description": "声明式多阶段 Agent：先拆解事实，再用确定性算术核验检查金额一致性，最后生成审阅报告并自动校对必填章节。",
+  "example": "客户需求：制作一个 5 页企业官网，包含首页、产品页、关于我们、案例和联系页；客户提供文案，设计和开发由我完成，要求 3 周上线，预算 12000 元，包含“必要修改”。我的报价：UI 设计 3000 元，前端开发 5000 元，后台开发 6000 元，总计 12000 元，工期 3 周，验收后付款。请审阅报价范围、金额和风险，指出应补充的条款。",
+  "allowed_tools": [],
+  "reasoning_effort": "none",
+  "stages": [
+    {
+      "id": "extract",
+      "label": "第一阶段：拆解需求和报价内容",
+      "prompt_file": "prompts/extract.md",
+      "save_as": "review_notes",
+      "inject_inputs": []
+    },
+    {
+      "id": "review",
+      "label": "第二阶段：检查风险并生成修改建议",
+      "prompt_file": "prompts/review.md",
+      "save_as": "final_review",
+      "inject_inputs": ["review_notes", "quote_arithmetic"],
+      "final": true
+    }
+  ],
+  "verifiers": {
+    "pre_final": ["quote_arithmetic"],
+    "post_final": ["required_sections", "quote_arithmetic_reported"],
+    "required_sections": ["总体判断", "风险", "条款", "核对清单"],
+    "max_revisions": 1
+  }
+}

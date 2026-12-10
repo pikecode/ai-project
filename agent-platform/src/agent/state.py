@@ -19,6 +19,9 @@ class AgentState(BaseModel):
     agent_id: str | None = None
     review_notes: str | None = None
     agent_step: str | None = None
+    stage_outputs: dict[str, str] = Field(default_factory=dict)
+    verification: dict | None = None
+    revision_count: int = 0
     warnings: list[str] = Field(default_factory=list)
     current_step: int = Field(default=0, description="Current execution step")
     max_steps: int = Field(default=10, description="Maximum steps allowed")

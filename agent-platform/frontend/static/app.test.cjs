@@ -707,3 +707,42 @@ test('starter card switches to target agent mode and prefills example prompt', (
     assert.equal(document.getElementById('skill-banner').hidden, false);
     assert.match(document.getElementById('message').value, /客户需求：制作一个 5 页企业官网/);
 });
+
+test('trace panel displays deterministic verification results and revision count', async () => {
+    const {api, context, document} = setup();
+    document.getElementById('message').value = '审阅报价';
+    const trace = {
+        model: 'qwen3.5:4b',
+        routed_model: false,
+        mode: 'agent:quote-review',
+        knowledge_base: 'daily',
+        duration_ms: 4200,
+        steps: 3,
+        agent_steps: ['第一阶段：拆解', '第二阶段：审阅', '确定性核验通过'],
+        tools: [],
+        verification: {
+            passed: true,
+            revisions: 1,
+            checks: [
+                {name: 'required_sections', passed: true, detail: '全部必填章节齐全'},
+                {name: 'quote_arithmetic_reported', passed: true, detail: '已明确指出分项合计 14000 元与总价不一致'},
+            ],
+        },
+    };
+    context.fetch = async url => {
+        if (url.startsWith('/api/conversations')) return {ok: true, json: async () => []};
+        return {
+            ok: true,
+            body: stream('data: ' + JSON.stringify({type: 'done', response: '审阅完成', conversation_id: 'v1', trace}) + '\n\n'),
+        };
+    };
+    await api.send();
+    const bubble = document.getElementById('chat').children[1];
+    const details = bubble.children.find(child => child.className === 'trace-panel');
+    assert.ok(details);
+    assert.match(details.children[0].textContent, /核验通过/);
+    const verifyRow = details.children[1].children.find(row => row.textContent.includes('自动修正 1 轮'));
+    assert.ok(verifyRow);
+    assert.match(verifyRow.textContent, /全部必填章节齐全/);
+    assert.match(verifyRow.textContent, /14000 元/);
+});
