@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 function setup() {
     class Element {
-        constructor() { this.children = []; this.textContent = ''; this.value = ''; this.files = []; }
+        constructor(tag = '') { this.tagName = tag.toUpperCase(); this.children = []; this.textContent = ''; this.value = ''; this.files = []; }
         setAttribute(key, value) { this[key] = value; }
         showModal() { this.open = true; }
         close() { this.open = false; }
@@ -15,11 +15,11 @@ function setup() {
         set innerHTML(value) { throw new Error('Unexpected HTML rendering: ' + value); }
     }
     const elements = new Map();
-    const documentElement = new Element();
+    const documentElement = new Element('html');
     documentElement.getAttribute = key => documentElement[key] || null;
     const document = {
         documentElement,
-        createElement: () => new Element(),
+        createElement: tag => new Element(tag),
         getElementById: id => {
             if (!elements.has(id)) elements.set(id, new Element());
             return elements.get(id);
@@ -29,7 +29,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, switchSkillMode, fillSkillExample, launchStarter, filterConversations, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -604,4 +604,106 @@ test('theme toggle switches light and dark modes and persists preference', () =>
     assert.equal(store.get('agent-platform-theme'), 'dark');
     assert.equal(api.toggleTheme(), 'light');
     assert.equal(document.documentElement.getAttribute('data-theme'), 'light');
+});
+
+function collectText(node) {
+    if (!node) return '';
+    return (node.textContent || '') + (node.children || []).map(collectText).join('');
+}
+
+test('assistant Markdown renders headings, tables, task lists, code blocks, citations and escapes XSS with zero innerHTML', async () => {
+    const {api, context} = setup();
+    let copied = null;
+    context.navigator = {clipboard: {writeText: async text => { copied = text; }}};
+    const id = 'KB-abcdef1234567890';
+    const md = [
+        '### 审阅结论 <img src=x onerror=alert(1)>',
+        '',
+        '核对要点：**分项合计 14000 元**，详见 `' + 'subtotal' + '` [' + id + ']',
+        '',
+        '| 项目 | 金额 |',
+        '| --- | --- |',
+        '| UI 设计 | 3000 |',
+        '',
+        '- [ ] 补充验收条款',
+        '- [x] 核对总额',
+        '',
+        '```python demo.py',
+        'print("<script>safe</script>")',
+        '```',
+        '',
+        '### ',
+    ].join('\n');
+    const bubble = api.addMessage(md, 'assistant');
+    assert.match(bubble.className, /rich-markdown/);
+    const body = bubble.children[0];
+    assert.equal(body.className, 'md-body');
+    const tags = body.children.map(el => el.tagName);
+    assert.deepEqual(tags, ['H3', 'P', 'DIV', 'UL', 'DIV', 'H3']);
+    assert.match(collectText(body.children[0]), /<img src=x onerror=alert\(1\)>/);
+
+    // 段落包含加粗、行内代码与可点击引用按钮。
+    const para = body.children[1];
+    assert.ok(para.children.some(el => el.tagName === 'STRONG' && collectText(el) === '分项合计 14000 元'));
+    assert.ok(para.children.some(el => el.tagName === 'CODE' && el.textContent === 'subtotal'));
+    assert.ok(para.children.some(el => el.tagName === 'BUTTON' && el.textContent === id));
+
+    // 表格包含表头和数据行。
+    const table = body.children[2].children[0];
+    assert.equal(table.tagName, 'TABLE');
+    assert.equal(collectText(table.children[0]), '项目金额');
+    assert.equal(collectText(table.children[1]), 'UI 设计3000');
+
+    // 任务清单正确解析未完成/已完成项。
+    const ul = body.children[3];
+    assert.equal(ul.children.length, 2);
+    assert.equal(ul.children[0].className, 'md-task');
+    assert.equal(ul.children[0].children[0].textContent, '[ ]');
+    assert.equal(ul.children[1].children[0].textContent, '[x]');
+
+    // 代码块带语言标题与一键复制按钮。
+    const codeBox = body.children[4];
+    assert.equal(codeBox.className, 'md-code-block');
+    assert.equal(codeBox.children[0].children[0].textContent, 'python');
+    const copyBtn = codeBox.children[0].children[1];
+    assert.equal(copyBtn.textContent, '复制代码');
+    await copyBtn.onclick();
+    assert.equal(copied, 'print("<script>safe</script>")');
+    assert.equal(copyBtn.textContent, '已复制');
+});
+
+test('sidebar search filters conversations in real time and shows empty state', async () => {
+    const {api, context, document} = setup();
+    context.fetch = async () => ({
+        ok: true,
+        json: async () => [
+            {id: 'c1', title: '企业官网报价审阅'},
+            {id: 'c2', title: 'AI 客服立项尽调'},
+        ],
+    });
+    await api.loadConversations();
+    const list = document.getElementById('conversations');
+    assert.equal(list.children.length, 2);
+
+    document.getElementById('conversation-search').value = '报价';
+    api.filterConversations();
+    assert.equal(list.children.length, 1);
+    assert.equal(list.children[0].children[0].textContent, '企业官网报价审阅');
+
+    document.getElementById('conversation-search').value = '不存在的关键词';
+    api.filterConversations();
+    assert.equal(list.children.length, 1);
+    assert.equal(list.children[0].textContent, '没有匹配的会话');
+
+    document.getElementById('conversation-search').value = '';
+    api.filterConversations();
+    assert.equal(list.children.length, 2);
+});
+
+test('starter card switches to target agent mode and prefills example prompt', () => {
+    const {api, context, document} = setup();
+    api.launchStarter('agent:quote-review');
+    assert.equal(vm.runInContext('currentAgent', context), 'quote-review');
+    assert.equal(document.getElementById('skill-banner').hidden, false);
+    assert.match(document.getElementById('message').value, /客户需求：制作一个 5 页企业官网/);
 });
