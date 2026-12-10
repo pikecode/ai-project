@@ -6,119 +6,234 @@
     <title>本地 AI 助手</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/static/style.css">
-
 </head>
 <body>
-    <aside class="sidebar">
-        <div class="sidebar-header">
-            <button class="new-chat-btn" onclick="newChat()">+ 新建对话</button>
+    <aside class="sidebar" aria-label="历史会话与状态">
+        <div class="sidebar-top">
+            <div class="brand-row">
+                <div class="brand">
+                    <span class="brand-mark" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="3" y="3" width="18" height="18" rx="5"></rect>
+                            <path d="M8 12h8"></path>
+                            <path d="M12 8v8"></path>
+                        </svg>
+                    </span>
+                    <h1 class="brand-title">本地 AI 助手</h1>
+                </div>
+                <button type="button" id="theme-toggle" class="icon-btn" onclick="toggleTheme()" aria-label="切换明暗主题" title="切换明暗主题">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="4"></circle>
+                        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+                    </svg>
+                </button>
+            </div>
+            <button type="button" class="new-chat-btn" onclick="newChat()">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14"></path>
+                </svg>
+                <span>新建对话</span>
+            </button>
         </div>
+
+        <div class="sidebar-label">历史会话</div>
         <div class="conversations" id="conversations"></div>
-    </aside>
-    <main class="main">
-        <header>
-            <h1>本地 AI 助手</h1>
+
+        <div class="sidebar-footer">
+            <span class="status-dot" aria-hidden="true"></span>
             <div id="runtime-info" class="meta" role="status">正在连接本地模型…</div>
+        </div>
+    </aside>
+
+    <main class="main">
+        <header class="topbar">
+            <nav class="tabs" aria-label="工作区切换">
+                <button type="button" class="tab active" onclick="switchTab('chat')">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                    <span>对话</span>
+                </button>
+                <button type="button" class="tab" onclick="switchTab('knowledge')">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+                    </svg>
+                    <span>知识库</span>
+                </button>
+            </nav>
+
+            <div class="library-control">
+                <div class="control-pill">
+                    <label for="knowledge-base">知识库</label>
+                    <select id="knowledge-base" onchange="switchKnowledgeBase()">
+                        <option value="daily">日常知识库</option>
+                        <option value="test">测试知识库</option>
+                    </select>
+                </div>
+                <div class="control-pill">
+                    <label for="skill-mode">模式</label>
+                    <select id="skill-mode" onchange="switchSkillMode()">
+                        <option value="">普通助手</option>
+                        <option value="skill:ai-product-due-diligence">AI 产品立项尽调 Skill</option>
+                        <option value="agent:quote-review">AI 报价审阅 Agent</option>
+                    </select>
+                </div>
+            </div>
         </header>
-        <div class="library-control"><label for="knowledge-base">当前知识库</label>
-            <select id="knowledge-base" onchange="switchKnowledgeBase()"><option value="daily">日常知识库</option><option value="test">测试知识库</option></select>
-            <label for="skill-mode">运行模式</label>
-            <select id="skill-mode" onchange="switchSkillMode()">
-                <option value="">普通助手</option>
-                <option value="skill:ai-product-due-diligence">AI 产品立项尽调 Skill</option>
-                <option value="agent:quote-review">AI 报价审阅 Agent</option>
-            </select>
+
+        <div class="context-strips">
+            <div id="library-banner" class="library-banner daily" role="status">日常知识库：仅检索本库资料。</div>
+            <div id="skill-banner" class="skill-banner" role="status" hidden>
+                <span id="mode-description">Skill 模式会加载项目调研流程与参考模板，并仅开放联网搜索工具。</span>
+                <button id="fill-example-btn" type="button" class="pill-btn" onclick="fillSkillExample()">填入体验问题</button>
+            </div>
         </div>
-        <div id="library-banner" class="library-banner daily" role="status">日常知识库：仅检索本库资料。</div>
-        <div id="skill-banner" class="skill-banner" role="status" hidden>
-            <span id="mode-description">Skill 模式会加载项目调研流程与参考模板，并仅开放联网搜索工具。</span>
-            <button id="fill-example-btn" type="button" onclick="fillSkillExample()">填入体验问题</button>
-        </div>
-        <div class="tabs">
-            <div class="tab active" onclick="switchTab('chat')">对话</div>
-            <div class="tab" onclick="switchTab('knowledge')">知识库</div>
-        </div>
-        <div id="chat-tab" class="tab-content active">
-            <div id="task-status" class="task-status" role="status" aria-live="polite">就绪</div>
+
+        <section id="chat-tab" class="tab-content active" aria-label="对话工作区">
             <div id="context-warning" class="context-warning" role="status" hidden></div>
-            <div class="chat-container" id="chat" role="log" aria-live="polite"></div>
-            <div class="input-area">
-                <input type="text" id="message" aria-label="消息" placeholder="输入问题，或上传 PDF 后提问…" autofocus>
-                <input type="file" id="fileInput" accept=".pdf" style="display:none" onchange="handleFileSelect(event)">
-                <button id="uploadBtn" onclick="document.getElementById('fileInput').click()">上传 PDF</button>
-                <button id="send" onclick="send()">发送</button>
-                <button id="cancel" onclick="cancelRequest()" hidden>取消</button>
-                <button id="retry" onclick="retryLast()" hidden>重试上次请求</button>
+
+            <div class="chat-stage">
+                <div class="chat-container" id="chat" role="log" aria-live="polite"></div>
+                <div class="chat-empty-state" aria-hidden="true">
+                    <div class="empty-emblem">
+                        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"></path>
+                            <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"></path>
+                        </svg>
+                    </div>
+                    <h2>准备好开始今天的工作了吗？</h2>
+                    <p>所有对话、附件与知识库均在本地隔离运行。可直接提问、上传 PDF 核对页码，或切换顶部模式运行立项尽调与报价审阅。</p>
+                    <div class="empty-hints">
+                        <span>支持长 PDF 分段检索与页码引用</span>
+                        <span>支持 BM25 + 向量混合检索</span>
+                        <span>每条回答附可追溯执行详情与 .md 导出</span>
+                    </div>
+                </div>
             </div>
-            <div id="selected-file" role="status" style="padding: 0.5rem 2rem; color: #888; font-size: 0.9rem;"></div>
-        </div>
-        <div id="knowledge-tab" class="tab-content">
+
+            <div class="composer-wrap">
+                <div class="composer-meta-row">
+                    <div id="task-status" class="task-status" role="status" aria-live="polite">就绪</div>
+                    <div id="selected-file" class="selected-file" role="status"></div>
+                </div>
+                <div class="input-area">
+                    <input type="file" id="fileInput" accept=".pdf" style="display:none" onchange="handleFileSelect(event)">
+                    <button type="button" id="uploadBtn" class="composer-ghost-btn" onclick="document.getElementById('fileInput').click()" title="上传文本型 PDF 附件">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                        </svg>
+                        <span>PDF</span>
+                    </button>
+                    <input type="text" id="message" aria-label="消息" placeholder="输入问题，或附带 PDF 提问…（Enter 发送）" autofocus>
+                    <button type="button" id="retry" class="secondary-btn" onclick="retryLast()" hidden>重试</button>
+                    <button type="button" id="cancel" class="danger-btn" onclick="cancelRequest()" hidden>停止</button>
+                    <button type="button" id="send" class="primary-btn" onclick="send()">
+                        <span>发送</span>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M22 2L11 13"></path>
+                            <path d="M22 2l-7 20-4-9-9-4 20-7z"></path>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <section id="knowledge-tab" class="tab-content" aria-label="知识库工作台">
             <div class="knowledge-panel">
-                <h2 style="margin-bottom: 1rem;">知识库管理</h2>
-                <div class="knowledge-stats" id="knowledge-stats">
-                    <div>正在读取知识库…</div>
-                </div>
-                <section class="import-card" aria-labelledby="import-title">
-                    <div class="section-kicker">资料录入</div>
-                    <h3 id="import-title">先检查原文，再加入知识库</h3>
-                    <p class="help-text">支持 Markdown、UTF-8 TXT、文本型 PDF。预览不会写入知识库；扫描 PDF 暂不支持。</p>
-                    <div class="import-fields">
-                        <label class="file-field">选择资料文件
-                            <input type="file" id="knowledge-file" accept=".md,.markdown,.txt,.pdf" onchange="invalidateKnowledgePreview()">
+                <div class="knowledge-inner">
+                    <div class="knowledge-header-row">
+                        <div>
+                            <h2>知识库管理</h2>
+                            <p class="help-text">预览无副作用，确认后原子写入当前知识库；支持混合检索与原文溯源。</p>
+                        </div>
+                        <div class="knowledge-stats" id="knowledge-stats">
+                            <div>正在读取知识库…</div>
+                        </div>
+                    </div>
+
+                    <section class="import-card" aria-labelledby="import-title">
+                        <h3 id="import-title">导入资料文件</h3>
+                        <p class="help-text">支持 Markdown、UTF-8 TXT 与文本型 PDF（单文件 ≤ 50 MiB、20 万字符、100 片段；扫描件暂不支持 OCR）。</p>
+                        <div class="import-fields">
+                            <label class="file-field">
+                                <span>选择文件</span>
+                                <input type="file" id="knowledge-file" accept=".md,.markdown,.txt,.pdf" onchange="invalidateKnowledgePreview()">
+                            </label>
+                            <label>
+                                <span>资料标题（选填）</span>
+                                <input type="text" id="knowledge-title" maxlength="120" placeholder="默认读取首行标题或文件名" oninput="invalidateKnowledgePreview()">
+                            </label>
+                            <label>
+                                <span>版本标记（选填）</span>
+                                <input type="text" id="knowledge-version" maxlength="80" placeholder="例如 1.0 或 2026-Q4" oninput="invalidateKnowledgePreview()">
+                            </label>
+                        </div>
+                        <label class="checkbox-field">
+                            <input type="checkbox" id="knowledge-replace">
+                            <span>导入时原子替换当前知识库中同文件名的旧版本（不勾选则保留多版本并存）</span>
                         </label>
-                        <label>资料标题（选填）<input type="text" id="knowledge-title" maxlength="120" placeholder="自动读取标题或文件名" oninput="invalidateKnowledgePreview()"></label>
-                        <label>版本标记（选填）<input type="text" id="knowledge-version" maxlength="80" placeholder="自动读取，或填写如 1.0" oninput="invalidateKnowledgePreview()"></label>
-                    </div>
-                    <p class="help-text">版本仅用于标记，不代表制度已生效；默认保留历史版本并存，也可勾选下方选项在导入时原子替换同文件名旧版本。单文件最多 50 MiB、20 万字符、100 个片段；超过任一限制需拆分。</p>
-                    <label class="checkbox-field">
-                        <input type="checkbox" id="knowledge-replace">
-                        <span>导入时原子替换当前知识库中同文件名的旧版本</span>
-                    </label>
-                    <div class="knowledge-actions">
-                        <button id="knowledge-preview-btn" onclick="previewKnowledge()">生成预览</button>
-                        <button id="knowledge-import-btn" onclick="importKnowledge()" disabled>确认导入</button>
-                    </div>
-                    <div id="knowledge-file-status" class="help-text" role="status" aria-live="polite">尚未选择文件。确认导入将写入当前知识库。</div>
-                    <section id="knowledge-preview-panel" class="preview-panel" hidden aria-labelledby="preview-heading">
-                        <h4 id="preview-heading">待导入内容</h4>
-                        <div id="knowledge-preview-meta" class="help-text"></div>
-                        <pre id="knowledge-preview-text" class="source-text" tabindex="0"></pre>
+                        <div class="knowledge-actions">
+                            <button type="button" id="knowledge-preview-btn" class="secondary-btn" onclick="previewKnowledge()">生成预览</button>
+                            <button type="button" id="knowledge-import-btn" class="primary-btn" onclick="importKnowledge()" disabled>确认导入</button>
+                        </div>
+                        <div id="knowledge-file-status" class="status-note" role="status" aria-live="polite">尚未选择文件。确认导入将写入当前知识库。</div>
+                        <section id="knowledge-preview-panel" class="preview-panel" hidden aria-labelledby="preview-heading">
+                            <h4 id="preview-heading">待导入内容</h4>
+                            <div id="knowledge-preview-meta" class="help-text"></div>
+                            <pre id="knowledge-preview-text" class="source-text" tabindex="0"></pre>
+                        </section>
                     </section>
-                </section>
-                <details class="manual-import">
-                    <summary>或手动粘贴资料</summary>
-                    <p class="help-text">整段文字作为一份资料导入，保留换行；此入口没有文件名和版本标记。</p>
-                    <textarea class="knowledge-input" id="knowledge-docs" aria-label="知识库文档" placeholder="粘贴完整资料正文，保留段落和标题…" maxlength="20000"></textarea>
-                    <div class="knowledge-actions"><button onclick="addKnowledge()">加入知识库</button></div>
-                    <div id="knowledge-status" role="status"></div>
-                </details>
-                <section class="sources-section" aria-labelledby="sources-heading">
-                    <div class="sources-header">
-                        <h3 id="sources-heading">已入库资料</h3>
-                        <button type="button" class="secondary-btn" onclick="loadKnowledgeSources()">刷新列表</button>
-                    </div>
-                    <div id="knowledge-sources-status" class="help-text" role="status" aria-live="polite"></div>
-                    <div class="search-results" id="knowledge-sources">
-                        <div style="color: #888;">正在读取已入库资料…</div>
-                    </div>
-                </section>
-                <h3 style="margin-top: 2rem;">检索资料</h3>
-                <div class="knowledge-search">
-                    <input type="text" id="knowledge-query" aria-label="知识库查询" placeholder="输入要查找的内容…" style="flex:1">
-                    <button onclick="searchKnowledge()">检索</button>
-                </div>
-                <div class="search-results" id="search-results">
-                    <div style="color: #888;">添加资料后，即可在这里检索相关内容。</div>
+
+                    <details class="manual-import">
+                        <summary>手动粘贴文本资料</summary>
+                        <div class="manual-import-body">
+                            <p class="help-text">整段文字作为单份资料导入并保留换行，不含文件名和版本标记。</p>
+                            <textarea class="knowledge-input" id="knowledge-docs" aria-label="知识库文档" placeholder="粘贴完整资料正文，保留段落和标题…" maxlength="20000"></textarea>
+                            <div class="knowledge-actions">
+                                <button type="button" class="primary-btn" onclick="addKnowledge()">加入知识库</button>
+                            </div>
+                            <div id="knowledge-status" class="status-note" role="status"></div>
+                        </div>
+                    </details>
+
+                    <section class="panel-section" aria-labelledby="search-heading">
+                        <h3 id="search-heading">混合检索测试</h3>
+                        <div class="knowledge-search">
+                            <input type="text" id="knowledge-query" aria-label="知识库查询" placeholder="输入制度编号、关键词或问题，立即验证混合检索召回…">
+                            <button type="button" class="primary-btn" onclick="searchKnowledge()">检索</button>
+                        </div>
+                        <div class="search-results" id="search-results">
+                            <div class="muted-placeholder">添加资料后，即可在这里验证词法与语义混合召回结果。</div>
+                        </div>
+                    </section>
+
+                    <section class="panel-section sources-section" aria-labelledby="sources-heading">
+                        <div class="sources-header">
+                            <h3 id="sources-heading">已入库资料</h3>
+                            <button type="button" class="secondary-btn" onclick="loadKnowledgeSources()">刷新列表</button>
+                        </div>
+                        <div id="knowledge-sources-status" class="status-note" role="status" aria-live="polite"></div>
+                        <div class="search-results" id="knowledge-sources">
+                            <div class="muted-placeholder">正在读取已入库资料…</div>
+                        </div>
+                    </section>
                 </div>
             </div>
-        </div>
+        </section>
     </main>
+
     <dialog id="source-dialog" class="source-dialog" aria-labelledby="source-title">
-        <div class="source-dialog-header"><div><div class="section-kicker">引用核对</div><h2 id="source-title">知识库原文</h2></div><button onclick="closeSource()" aria-label="关闭原文">关闭</button></div>
-        <div id="source-meta" class="help-text"></div>
+        <div class="source-dialog-header">
+            <div>
+                <h2 id="source-title">知识库原文</h2>
+                <div id="source-meta" class="help-text"></div>
+            </div>
+            <button type="button" class="secondary-btn" onclick="closeSource()" aria-label="关闭原文">关闭</button>
+        </div>
         <pre id="source-content" class="source-text" tabindex="0"></pre>
-        <p class="help-text">此处显示知识库保存的原文或文件片段。请核对其是否支持回答；引用存在不代表结论正确。</p>
+        <p class="help-text">此处展示知识库保存的原文或文件片段，请核对其是否完整支持助手结论。</p>
     </dialog>
+
     <script src="/static/app.js" defer></script>
 </body>
 </html>
