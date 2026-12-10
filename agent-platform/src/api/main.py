@@ -22,9 +22,9 @@ from src.agent.context import ContextLimitError, fit_messages
 from src.agent.documents import attachment_context
 from src.agent.graph import create_agent_graph
 from src.agent.nodes import ReferenceValidationError
-from src.agent.quote_review import create_quote_review_graph
-from src.agent.skills import get_agent, get_skill, list_modes
+from src.agent.skills import discover_agents, get_agent, get_skill, list_modes
 from src.agent.state import AgentState
+from src.agent.workflow import create_workflow_agent_graph
 from src.api.knowledge import router as knowledge_router
 from src.config import Config, public_mode_models, resolve_llm_target, workspace_path
 from src.models.database import (
@@ -52,6 +52,7 @@ from src.tools.web_search import init_web_search_tool
 logger = logging.getLogger(__name__)
 config = None
 graph = None
+agent_graphs = {}
 quote_review_graph = None
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
@@ -103,7 +104,7 @@ class ConversationUpdateRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global config, graph, quote_review_graph
+    global config, graph, agent_graphs, quote_review_graph
     config = Config.from_env()
     if config.api_workers != 1:
         raise RuntimeError("Local knowledge storage supports API_WORKERS=1 only")
@@ -133,11 +134,18 @@ async def lifespan(app: FastAPI):
     if config.mcp_servers:
         await init_mcp_tools(config.mcp_servers)
     graph = create_agent_graph(config.llm_base_url, config.llm_model)
-    quote_review_graph = create_quote_review_graph(config.llm_base_url, config.llm_model)
+    agent_graphs = {
+        agent_id: create_workflow_agent_graph(
+            spec, base_url=config.llm_base_url, model=config.llm_model
+        )
+        for agent_id, spec in discover_agents().items()
+    }
+    quote_review_graph = agent_graphs.get("quote-review")
     try:
         yield
     finally:
         graph = None
+        agent_graphs = {}
         quote_review_graph = None
         await close_mcp_tools()
         sql_tool = registry.get("sql_query")
@@ -203,12 +211,30 @@ def validate_mode(skill_id: str | None, agent_id: str | None) -> None:
         raise HTTPException(422, str(exc)) from exc
 
 
+def _resolve_active_graph(agent_id: str | None):
+    if not agent_id:
+        return graph
+    if agent_id == "quote-review" and quote_review_graph is not None:
+        if quote_review_graph is not agent_graphs.get("quote-review"):
+            return quote_review_graph
+    compiled = agent_graphs.get(agent_id)
+    if compiled is not None:
+        return compiled
+    if config is not None:
+        spec = get_agent(agent_id)
+        if spec is not None:
+            compiled = create_workflow_agent_graph(
+                spec, base_url=config.llm_base_url, model=config.llm_model
+            )
+            agent_graphs[agent_id] = compiled
+            return compiled
+    return None
+
+
 async def prepare_chat(request: ChatRequest, session: AsyncSession):
     """校验会话和附件后才写入消息，两个聊天接口共用。"""
     validate_mode(request.skill_id, request.agent_id)
-    if (request.agent_id and quote_review_graph is None) or (
-        not request.agent_id and graph is None
-    ):
+    if _resolve_active_graph(request.agent_id) is None:
         raise HTTPException(503, "Agent graph is not ready")
     conversation = None
     if request.conversation_id:
@@ -335,6 +361,28 @@ def summarize_tool_trace(records: list[dict]) -> list[dict]:
     return summary
 
 
+def summarize_verification_trace(verification: dict | None) -> dict | None:
+    """提取脱敏后的确定性核验摘要。"""
+    if not isinstance(verification, dict):
+        return None
+    checks = []
+    for item in verification.get("checks", []):
+        if not isinstance(item, dict):
+            continue
+        checks.append(
+            {
+                "name": str(item.get("name") or ""),
+                "passed": bool(item.get("passed")),
+                "detail": str(item.get("detail") or "")[:200],
+            }
+        )
+    return {
+        "passed": bool(verification.get("passed")),
+        "revisions": int(verification.get("revisions") or 0),
+        "checks": checks,
+    }
+
+
 def build_chat_trace(
     state: AgentState,
     *,
@@ -343,6 +391,7 @@ def build_chat_trace(
     tools: list[dict],
     agent_steps: list[str],
     warnings: list[str],
+    verification: dict | None = None,
 ) -> dict:
     """生成单轮对话脱敏执行 Trace，绝不包含 API Key 或敏感配置。"""
     settings = Config.from_env()
@@ -364,7 +413,7 @@ def build_chat_trace(
         if state.agent_id
         else f"skill:{state.skill_id}" if state.skill_id else f"profile:{settings.agent_profile}"
     )
-    return {
+    trace = {
         "model": model_name,
         "routed_model": routed_model,
         "mode": mode,
@@ -375,6 +424,10 @@ def build_chat_trace(
         "warnings": list(dict.fromkeys(warnings)),
         "tools": summarize_tool_trace(tools),
     }
+    verification_summary = summarize_verification_trace(verification)
+    if verification_summary is not None:
+        trace["verification"] = verification_summary
+    return trace
 
 
 async def run_chat(conversation_id, state, initial_results, session):
@@ -394,7 +447,8 @@ async def run_chat(conversation_id, state, initial_results, session):
     final_answer = None
     steps = 0
     agent_steps: list[str] = []
-    active_graph = quote_review_graph if state.agent_id == "quote-review" else graph
+    verification = None
+    active_graph = _resolve_active_graph(state.agent_id)
     run_timeout = max(180, Config.from_env().llm_timeout * 2)
     try:
         async with asyncio.timeout(run_timeout):
@@ -405,6 +459,8 @@ async def run_chat(conversation_id, state, initial_results, session):
                     if not isinstance(data, dict):
                         continue
                     steps = data.get("current_step", steps)
+                    if data.get("verification") is not None:
+                        verification = data["verification"]
                     if data.get("agent_step"):
                         agent_steps.append(str(data["agent_step"]))
                         yield {"type": "agent_step", "content": data["agent_step"]}
@@ -443,6 +499,7 @@ async def run_chat(conversation_id, state, initial_results, session):
             tools=tools,
             agent_steps=agent_steps,
             warnings=collected_warnings,
+            verification=verification,
         )
         await save_message(
             session,

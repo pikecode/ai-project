@@ -1,4 +1,4 @@
-"""声明式 Skill 与专用 Agent 模式注册表。"""
+"""声明式 Skill 与多阶段 Agent 模式注册表。"""
 
 import json
 import re
@@ -7,6 +7,12 @@ from pathlib import Path
 
 MODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
+AGENTS_DIR = Path(__file__).resolve().parents[2] / "agents"
+SUPPORTED_PRE_VERIFIERS = frozenset({"quote_arithmetic"})
+SUPPORTED_POST_VERIFIERS = frozenset(
+    {"required_sections", "quote_arithmetic_reported", "citation_integrity"}
+)
+SUPPORTED_REASONING_EFFORTS = frozenset({"", "none", "low", "medium", "high"})
 
 
 @dataclass(frozen=True)
@@ -31,12 +37,34 @@ class SkillSpec:
 
 
 @dataclass(frozen=True)
+class WorkflowStageSpec:
+    id: str
+    label: str
+    prompt_file: str
+    save_as: str
+    inject_inputs: tuple[str, ...] = ()
+    final: bool = False
+
+
+@dataclass(frozen=True)
+class WorkflowVerifierSpec:
+    pre_final: tuple[str, ...] = ()
+    post_final: tuple[str, ...] = ()
+    required_sections: tuple[str, ...] = ()
+    max_revisions: int = 0
+
+
+@dataclass(frozen=True)
 class AgentSpec:
     id: str
     label: str
     description: str
     example: str
     allowed_tools: tuple[str, ...] = ()
+    stages: tuple[WorkflowStageSpec, ...] = ()
+    verifiers: WorkflowVerifierSpec = WorkflowVerifierSpec()
+    reasoning_effort: str = ""
+    directory: Path | None = None
 
     def to_public_dict(self) -> dict:
         return {
@@ -46,23 +74,9 @@ class AgentSpec:
             "description": self.description,
             "example": self.example,
             "allowed_tools": list(self.allowed_tools),
+            "stages": [{"id": stage.id, "label": stage.label} for stage in self.stages],
+            "verifiers": list(self.verifiers.pre_final) + list(self.verifiers.post_final),
         }
-
-
-AGENTS: dict[str, AgentSpec] = {
-    "quote-review": AgentSpec(
-        id="quote-review",
-        label="AI 报价审阅 Agent",
-        description="专用两阶段 Agent：先拆解报价内容，再审阅范围、付款和风险，不调用外部工具。",
-        example=(
-            "客户需求：制作一个 5 页企业官网，包含首页、产品页、关于我们、案例和联系页；"
-            "客户提供文案，设计和开发由我完成，要求 3 周上线，预算 12000 元，包含“必要修改”。"
-            "我的报价：UI 设计 3000 元，前端开发 5000 元，后台开发 6000 元，总计 12000 元，"
-            "工期 3 周，验收后付款。请审阅报价范围、金额和风险，指出应补充的条款。"
-        ),
-        allowed_tools=(),
-    ),
-}
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -93,12 +107,16 @@ def _discover_default_files(skill_dir: Path) -> tuple[str, ...]:
     return tuple(files)
 
 
-def _safe_skill_file(skill_dir: Path, relative_path: str) -> Path:
-    root = skill_dir.resolve()
+def _safe_relative_file(base_dir: Path, relative_path: str, kind: str = "Skill") -> Path:
+    root = base_dir.resolve()
     target = (root / relative_path).resolve()
     if not target.is_relative_to(root) or target == root:
-        raise ValueError(f"Skill 文件路径越界：{relative_path}")
+        raise ValueError(f"{kind} 文件路径越界：{relative_path}")
     return target
+
+
+def _safe_skill_file(skill_dir: Path, relative_path: str) -> Path:
+    return _safe_relative_file(skill_dir, relative_path, kind="Skill")
 
 
 def _load_skill_spec(skill_dir: Path) -> SkillSpec:
@@ -157,6 +175,114 @@ def _load_skill_spec(skill_dir: Path) -> SkillSpec:
     )
 
 
+def _load_agent_spec(agent_dir: Path) -> AgentSpec:
+    agent_id = agent_dir.name
+    if not MODE_ID_RE.fullmatch(agent_id):
+        raise ValueError(f"非法的 Agent 标识：{agent_id}")
+    manifest_path = agent_dir / "agent.json"
+    if not manifest_path.is_file():
+        raise RuntimeError(f"Agent 缺少 agent.json：{agent_id}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError(f"Agent 清单格式无效：{agent_id}")
+
+    raw_stages = manifest.get("stages")
+    if not isinstance(raw_stages, list) or not raw_stages:
+        raise ValueError(f"Agent 清单必须定义至少一个阶段：{agent_id}")
+
+    stages: list[WorkflowStageSpec] = []
+    seen_stage_ids: set[str] = set()
+    for index, item in enumerate(raw_stages):
+        if not isinstance(item, dict):
+            raise ValueError(f"Agent 阶段配置必须是对象：{agent_id}")
+        stage_id = str(item.get("id") or "").strip()
+        if not MODE_ID_RE.fullmatch(stage_id):
+            raise ValueError(f"非法的 Agent 阶段标识：{stage_id}")
+        if stage_id in seen_stage_ids:
+            raise ValueError(f"Agent 阶段标识重复：{stage_id}")
+        seen_stage_ids.add(stage_id)
+
+        prompt_file = str(item.get("prompt_file") or "").strip()
+        if not prompt_file:
+            raise ValueError(f"Agent 阶段缺少 prompt_file：{agent_id}/{stage_id}")
+        prompt_path = _safe_relative_file(agent_dir, prompt_file, kind="Agent")
+        if not prompt_path.is_file():
+            raise RuntimeError(f"Agent 提示词文件缺失：{prompt_file}")
+
+        raw_inject = item.get("inject_inputs", [])
+        if not isinstance(raw_inject, list) or not all(
+            isinstance(name, str) and name.strip() for name in raw_inject
+        ):
+            raise ValueError(f"Agent 阶段 inject_inputs 字段无效：{agent_id}/{stage_id}")
+
+        stages.append(
+            WorkflowStageSpec(
+                id=stage_id,
+                label=str(item.get("label") or f"阶段 {index + 1}：{stage_id}").strip(),
+                prompt_file=prompt_file,
+                save_as=str(item.get("save_as") or stage_id).strip(),
+                inject_inputs=tuple(name.strip() for name in raw_inject),
+                final=bool(item.get("final", index == len(raw_stages) - 1)),
+            )
+        )
+
+    if sum(1 for stage in stages if stage.final) != 1 or not stages[-1].final:
+        raise ValueError(f"Agent 最后一个阶段必须且仅有一个 final=true：{agent_id}")
+
+    raw_verifiers = manifest.get("verifiers") or {}
+    if not isinstance(raw_verifiers, dict):
+        raise ValueError(f"Agent verifiers 配置无效：{agent_id}")
+    pre_final = raw_verifiers.get("pre_final", [])
+    post_final = raw_verifiers.get("post_final", [])
+    required_sections = raw_verifiers.get("required_sections", [])
+    max_revisions = raw_verifiers.get("max_revisions", 0)
+    if not isinstance(pre_final, list) or any(
+        name not in SUPPORTED_PRE_VERIFIERS for name in pre_final
+    ):
+        raise ValueError(f"Agent 包含不支持的 pre_final 核验器：{agent_id}")
+    if not isinstance(post_final, list) or any(
+        name not in SUPPORTED_POST_VERIFIERS for name in post_final
+    ):
+        raise ValueError(f"Agent 包含不支持的 post_final 核验器：{agent_id}")
+    if not isinstance(required_sections, list) or not all(
+        isinstance(section, str) and section.strip() for section in required_sections
+    ):
+        raise ValueError(f"Agent required_sections 字段无效：{agent_id}")
+    if not isinstance(max_revisions, int) or not 0 <= max_revisions <= 2:
+        raise ValueError(f"Agent max_revisions 必须是 0 到 2 之间的整数：{agent_id}")
+
+    raw_tools = manifest.get("allowed_tools", [])
+    if not isinstance(raw_tools, list) or not all(
+        isinstance(tool, str) and tool.strip() for tool in raw_tools
+    ):
+        raise ValueError(f"Agent 清单 allowed_tools 字段无效：{agent_id}")
+
+    reasoning_effort = str(manifest.get("reasoning_effort") or "").strip().lower()
+    if reasoning_effort not in SUPPORTED_REASONING_EFFORTS:
+        raise ValueError(f"Agent reasoning_effort 配置无效：{agent_id}")
+
+    label = str(manifest.get("label") or agent_id).strip()
+    description = str(manifest.get("description") or f"专用 Agent：{label}").strip()
+    example = str(manifest.get("example") or "").strip()
+
+    return AgentSpec(
+        id=agent_id,
+        label=label,
+        description=description,
+        example=example,
+        allowed_tools=tuple(raw_tools),
+        stages=tuple(stages),
+        verifiers=WorkflowVerifierSpec(
+            pre_final=tuple(pre_final),
+            post_final=tuple(post_final),
+            required_sections=tuple(section.strip() for section in required_sections),
+            max_revisions=max_revisions,
+        ),
+        reasoning_effort=reasoning_effort,
+        directory=agent_dir.resolve(),
+    )
+
+
 def discover_skills(skills_dir: Path | None = None) -> dict[str, SkillSpec]:
     root = (skills_dir or SKILLS_DIR).resolve()
     if not root.is_dir():
@@ -172,6 +298,21 @@ def discover_skills(skills_dir: Path | None = None) -> dict[str, SkillSpec]:
     return discovered
 
 
+def discover_agents(agents_dir: Path | None = None) -> dict[str, AgentSpec]:
+    root = (agents_dir or AGENTS_DIR).resolve()
+    if not root.is_dir():
+        return {}
+    discovered: dict[str, AgentSpec] = {}
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        if not (entry / "agent.json").is_file():
+            continue
+        spec = _load_agent_spec(entry)
+        discovered[spec.id] = spec
+    return discovered
+
+
 def get_skill(skill_id: str | None, skills_dir: Path | None = None) -> SkillSpec | None:
     if skill_id is None:
         return None
@@ -183,12 +324,15 @@ def get_skill(skill_id: str | None, skills_dir: Path | None = None) -> SkillSpec
     return skills[skill_id]
 
 
-def get_agent(agent_id: str | None) -> AgentSpec | None:
+def get_agent(agent_id: str | None, agents_dir: Path | None = None) -> AgentSpec | None:
     if agent_id is None:
         return None
-    if agent_id not in AGENTS:
+    if not MODE_ID_RE.fullmatch(agent_id):
         raise ValueError("未知的 Agent")
-    return AGENTS[agent_id]
+    agents = discover_agents(agents_dir)
+    if agent_id not in agents:
+        raise ValueError("未知的 Agent")
+    return agents[agent_id]
 
 
 def load_skill_context(skill_id: str | None, skills_dir: Path | None = None) -> str:
@@ -204,9 +348,19 @@ def load_skill_context(skill_id: str | None, skills_dir: Path | None = None) -> 
     return "\n\n以下是当前任务的 Skill 指引和参考资料：" + "".join(files)
 
 
-def list_modes(skills_dir: Path | None = None) -> dict:
+def load_agent_prompt(spec: AgentSpec, stage: WorkflowStageSpec) -> str:
+    if spec.directory is None:
+        raise RuntimeError(f"Agent 缺少目录配置：{spec.id}")
+    path = _safe_relative_file(spec.directory, stage.prompt_file, kind="Agent")
+    if not path.is_file():
+        raise RuntimeError(f"Agent 提示词文件缺失：{stage.prompt_file}")
+    return path.read_text(encoding="utf-8").strip()
+
+
+def list_modes(skills_dir: Path | None = None, agents_dir: Path | None = None) -> dict:
     skills = discover_skills(skills_dir)
+    agents = discover_agents(agents_dir)
     return {
         "skills": [spec.to_public_dict() for spec in skills.values()],
-        "agents": [spec.to_public_dict() for spec in AGENTS.values()],
+        "agents": [spec.to_public_dict() for spec in agents.values()],
     }

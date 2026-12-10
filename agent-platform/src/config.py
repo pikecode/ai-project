@@ -90,12 +90,15 @@ def resolve_llm_target(
     model: str | None = None,
     skill_id: str | None = None,
     agent_id: str | None = None,
+    stage_id: str | None = None,
     profile: str | None = None,
 ) -> LLMTarget:
-    """按 agent > skill > profile > 默认配置解析目标模型，不向外泄露密钥。"""
+    """按 agent:stage > agent > skill > profile > 默认配置解析目标模型，不向外泄露密钥。"""
     cfg = config or Config.from_env()
     routes = parse_mode_llm_routes(cfg.mode_llm_routes)
     candidates = []
+    if agent_id and stage_id:
+        candidates.append(f"agent:{agent_id}:{stage_id}")
     if agent_id:
         candidates.append(f"agent:{agent_id}")
     if skill_id:

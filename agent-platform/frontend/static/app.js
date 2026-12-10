@@ -172,6 +172,7 @@ function appendTracePanel(element, trace) {
         formatDuration(trace.duration_ms),
         trace.steps ? trace.steps + ' 步' : '',
         toolCount ? toolCount + ' 次工具' : '未调用工具',
+        trace.verification ? (trace.verification.passed ? '核验通过' : '核验待复核') : '',
     ].filter(Boolean);
     summary.textContent = parts.join(' · ');
     details.appendChild(summary);
@@ -193,6 +194,15 @@ function appendTracePanel(element, trace) {
         stageLine.className = 'trace-row';
         stageLine.textContent = '阶段：' + trace.agent_steps.join(' → ');
         body.appendChild(stageLine);
+    }
+
+    if (trace.verification && Array.isArray(trace.verification.checks) && trace.verification.checks.length) {
+        const verifyLine = document.createElement('div');
+        verifyLine.className = 'trace-row';
+        const rev = trace.verification.revisions ? '（自动修正 ' + trace.verification.revisions + ' 轮）' : '';
+        const items = trace.verification.checks.map(c => (c.passed ? '[通过] ' : '[未过] ') + (c.detail || c.name));
+        verifyLine.textContent = '核验' + rev + '：' + items.join('；');
+        body.appendChild(verifyLine);
     }
 
     if (Array.isArray(trace.tools) && trace.tools.length) {

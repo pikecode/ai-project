@@ -1,0 +1,30 @@
+{
+  "label": "合同/协议条款审阅 Agent",
+  "description": "声明式多阶段 Agent：先拆解合同关键条款事实，再逐项识别权责失衡、验收与违约风险，并自动核验输出结构完整性。",
+  "example": "请审阅这份外包服务协议草稿：甲方委托乙方开发微信小程序，费用总计 30000 元，项目全部上线稳定运行 30 天后一次性结清。乙方需配合甲方所有需求调整直至甲方满意；开发期间及上线后如出现任何问题由乙方承担全部赔偿责任；所有源码及创意归甲方所有，乙方不得保留副本；甲方可随时单方终止合作且无需支付已完成阶段费用。",
+  "allowed_tools": [],
+  "reasoning_effort": "none",
+  "stages": [
+    {
+      "id": "extract",
+      "label": "第一阶段：拆解合同核心条款与缺失项",
+      "prompt_file": "prompts/extract.md",
+      "save_as": "review_notes",
+      "inject_inputs": []
+    },
+    {
+      "id": "review",
+      "label": "第二阶段：评估条款风险并输出修订建议",
+      "prompt_file": "prompts/review.md",
+      "save_as": "final_review",
+      "inject_inputs": ["review_notes"],
+      "final": true
+    }
+  ],
+  "verifiers": {
+    "pre_final": [],
+    "post_final": ["required_sections"],
+    "required_sections": ["总体判断", "风险", "修改建议", "谈判核对清单"],
+    "max_revisions": 1
+  }
+}
