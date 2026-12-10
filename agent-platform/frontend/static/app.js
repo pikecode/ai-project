@@ -172,6 +172,7 @@ function appendTracePanel(element, trace) {
         formatDuration(trace.duration_ms),
         trace.steps ? trace.steps + ' 步' : '',
         toolCount ? toolCount + ' 次工具' : '未调用工具',
+        trace.auto_routed_skill ? '自动命中 ' + trace.auto_routed_skill : '',
         trace.verification ? (trace.verification.passed ? '核验通过' : '核验待复核') : '',
     ].filter(Boolean);
     summary.textContent = parts.join(' · ');
@@ -188,6 +189,16 @@ function appendTracePanel(element, trace) {
         trace.routed_model ? '模型路由：独立配置' : '模型路由：默认',
     ].join(' · ');
     body.appendChild(metaLine);
+
+    if (trace.auto_routed_skill || trace.skill_disclosure) {
+        const skillLine = document.createElement('div');
+        skillLine.className = 'trace-row';
+        const disclosureLabel = trace.skill_disclosure === 'progressive' ? '渐进式按需加载' : '全量预加载';
+        skillLine.textContent = trace.auto_routed_skill
+            ? '自动路由 Skill：' + trace.auto_routed_skill + '（' + disclosureLabel + '）'
+            : 'Skill 加载策略：' + disclosureLabel;
+        body.appendChild(skillLine);
+    }
 
     if (Array.isArray(trace.agent_steps) && trace.agent_steps.length) {
         const stageLine = document.createElement('div');

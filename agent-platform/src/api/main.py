@@ -43,6 +43,7 @@ from src.tools.http import init_http_tools
 from src.tools.mcp import close_mcp_tools, init_mcp_tools
 from src.tools.pdf import PDFTool, init_pdf_tool
 from src.tools.rag import KnowledgeBase, get_knowledge_tool, init_rag_tool
+from src.tools.skill_resource import init_skill_resource_tool
 from src.tools.sql import init_sql_tool
 from src.tools.vision import init_vision_tool
 from src.tools.visualize import init_visualization_tool
@@ -122,6 +123,7 @@ async def lifespan(app: FastAPI):
     init_weather_tool()
     init_web_search_tool()
     init_pdf_tool()
+    init_skill_resource_tool()
     if config.smtp_host:
         init_email_tool(
             smtp_host=config.smtp_host,
@@ -392,13 +394,16 @@ def build_chat_trace(
     agent_steps: list[str],
     warnings: list[str],
     verification: dict | None = None,
+    auto_routed_skill: str | None = None,
+    skill_disclosure: str | None = None,
 ) -> dict:
     """生成单轮对话脱敏执行 Trace，绝不包含 API Key 或敏感配置。"""
     settings = Config.from_env()
+    effective_skill = state.skill_id or auto_routed_skill
     try:
         target = resolve_llm_target(
             settings,
-            skill_id=state.skill_id,
+            skill_id=effective_skill,
             agent_id=state.agent_id,
             profile=settings.agent_profile,
         )
@@ -411,7 +416,7 @@ def build_chat_trace(
     mode = (
         f"agent:{state.agent_id}"
         if state.agent_id
-        else f"skill:{state.skill_id}" if state.skill_id else f"profile:{settings.agent_profile}"
+        else (f"skill:{state.skill_id}" if state.skill_id else f"profile:{settings.agent_profile}")
     )
     trace = {
         "model": model_name,
@@ -424,6 +429,10 @@ def build_chat_trace(
         "warnings": list(dict.fromkeys(warnings)),
         "tools": summarize_tool_trace(tools),
     }
+    if auto_routed_skill:
+        trace["auto_routed_skill"] = auto_routed_skill
+    if skill_disclosure:
+        trace["skill_disclosure"] = skill_disclosure
     verification_summary = summarize_verification_trace(verification)
     if verification_summary is not None:
         trace["verification"] = verification_summary
@@ -448,6 +457,8 @@ async def run_chat(conversation_id, state, initial_results, session):
     steps = 0
     agent_steps: list[str] = []
     verification = None
+    auto_routed_skill = state.auto_routed_skill
+    skill_disclosure = state.skill_disclosure
     active_graph = _resolve_active_graph(state.agent_id)
     run_timeout = max(180, Config.from_env().llm_timeout * 2)
     try:
@@ -461,6 +472,10 @@ async def run_chat(conversation_id, state, initial_results, session):
                     steps = data.get("current_step", steps)
                     if data.get("verification") is not None:
                         verification = data["verification"]
+                    if data.get("auto_routed_skill"):
+                        auto_routed_skill = str(data["auto_routed_skill"])
+                    if data.get("skill_disclosure"):
+                        skill_disclosure = str(data["skill_disclosure"])
                     if data.get("agent_step"):
                         agent_steps.append(str(data["agent_step"]))
                         yield {"type": "agent_step", "content": data["agent_step"]}
@@ -500,6 +515,8 @@ async def run_chat(conversation_id, state, initial_results, session):
             agent_steps=agent_steps,
             warnings=collected_warnings,
             verification=verification,
+            auto_routed_skill=auto_routed_skill,
+            skill_disclosure=skill_disclosure,
         )
         await save_message(
             session,

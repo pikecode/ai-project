@@ -746,3 +746,35 @@ test('trace panel displays deterministic verification results and revision count
     assert.match(verifyRow.textContent, /全部必填章节齐全/);
     assert.match(verifyRow.textContent, /14000 元/);
 });
+
+test('trace panel displays auto-routed skill and progressive disclosure status', async () => {
+    const {api, context, document} = setup();
+    document.getElementById('message').value = '帮我做一轮立项调研';
+    const trace = {
+        model: 'qwen3.5:4b',
+        routed_model: false,
+        mode: 'profile:general',
+        knowledge_base: 'daily',
+        duration_ms: 2100,
+        steps: 2,
+        auto_routed_skill: 'project-research',
+        skill_disclosure: 'progressive',
+        agent_steps: ['自动命中 Skill：项目调研 Skill（渐进式加载）'],
+        tools: [{tool: 'read_skill_resource', success: true}],
+    };
+    context.fetch = async url => {
+        if (url.startsWith('/api/conversations')) return {ok: true, json: async () => []};
+        return {
+            ok: true,
+            body: stream('data: ' + JSON.stringify({type: 'done', response: '调研结论', conversation_id: 's1', trace}) + '\n\n'),
+        };
+    };
+    await api.send();
+    const bubble = document.getElementById('chat').children[1];
+    const details = bubble.children.find(child => child.className === 'trace-panel');
+    assert.ok(details);
+    assert.match(details.children[0].textContent, /自动命中 project-research/);
+    const skillRow = details.children[1].children.find(row => row.textContent.includes('自动路由 Skill'));
+    assert.ok(skillRow);
+    assert.match(skillRow.textContent, /project-research（渐进式按需加载）/);
+});
