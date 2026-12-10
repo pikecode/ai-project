@@ -182,6 +182,13 @@ def reference_error(answer, messages):
     return None
 
 
+WEB_SEARCH_GUIDANCE = (
+    "\n\n用户已主动开启联网搜索：涉及最新资讯、公开资料或网页核实时，"
+    "请先调用 web_search 搜索，必要时用 web_fetch 阅读网页正文，并在回答中附带对应来源链接；"
+    "若同时使用本地知识库，请区分本地引用 [KB-xxxx] 与公开网页来源。"
+)
+
+
 def _latest_human_text(messages) -> str:
     for msg in reversed(messages):
         if getattr(msg, "type", None) == "human" and isinstance(msg.content, str):
@@ -225,6 +232,12 @@ async def plan_node(state, llm, profile="general"):
             prompt = SYSTEM_PROMPT + catalog
             extra_prompt_bytes = len(catalog.encode("utf-8"))
 
+    if state.enable_web_search and skill is None:
+        prompt += WEB_SEARCH_GUIDANCE
+        extra_prompt_bytes += len(WEB_SEARCH_GUIDANCE.encode("utf-8"))
+        if allowed is not None:
+            allowed = frozenset(set(allowed) | {"web_search", "web_fetch"})
+
     schemas = registry.list_tools()
     if allowed is not None:
         schemas = [schema for schema in schemas if schema["function"]["name"] in allowed]
@@ -245,6 +258,7 @@ async def plan_node(state, llm, profile="general"):
     if (
         profile == "knowledge"
         and not state.skill_id
+        and not state.enable_web_search
         and not calls
         and isinstance(response.content, str)
     ):
@@ -305,6 +319,8 @@ async def execute_node(state, profile="general"):
         if is_auto_routed or skill.disclosure == "progressive":
             allowed_set.add("read_skill_resource")
         allowed = frozenset(allowed_set)
+    elif state.enable_web_search and allowed is not None:
+        allowed = frozenset(set(allowed) | {"web_search", "web_fetch"})
     results, messages = [], []
     rejected = state.approval_decision == "rejected"
     rejection_msg = (

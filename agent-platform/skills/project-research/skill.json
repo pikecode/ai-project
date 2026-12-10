@@ -4,7 +4,7 @@
   "example": "我想做一个面向中小设计工作室的自动对账与收款提醒工具，请帮我做一轮立项调研，对比现有替代方案并给出最小验证计划。",
   "disclosure": "progressive",
   "triggers": ["项目调研", "立项调研", "最小验证计划", "竞品替代方案", "值不值得做"],
-  "allowed_tools": ["web_search"],
+  "allowed_tools": ["web_search", "web_fetch"],
   "files": [
     "SKILL.md",
     "examples/idea-brief.md"
