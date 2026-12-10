@@ -1114,6 +1114,72 @@ pre:focus-visible {
     font-size: 0.76rem;
 }
 
+/* 对话流内联高风险工具审批卡片 */
+.approval-card {
+    border: 1px solid var(--warn-border);
+    background: var(--bg-surface);
+    border-radius: var(--radius-lg);
+    padding: 1rem 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    box-shadow: var(--shadow-sm);
+}
+
+.approval-title {
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: var(--warn-text);
+}
+
+.approval-desc {
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+    line-height: 1.55;
+}
+
+.approval-tool {
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-subtle);
+    border-radius: var(--radius-md);
+    padding: 0.65rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.approval-tool-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    font-size: 0.85rem;
+    color: var(--text-primary);
+}
+
+.approval-params {
+    margin: 0;
+    padding: 0.5rem 0.65rem;
+    border-radius: 7px;
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.approval-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    padding-top: 0.15rem;
+}
+
 /* 底部多行自适应悬浮 Composer */
 .composer-wrap {
     padding: 0.35rem 1.5rem 1.15rem;

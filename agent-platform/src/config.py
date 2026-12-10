@@ -27,6 +27,7 @@ class Config:
     output_tokens: int = 1024
     llm_timeout: int = 120
     llm_reasoning_effort: str = ""
+    require_tool_approval: bool = True
     agent_profile: str = "general"
     vision_model: str = "llava"
     database_url: str = "sqlite:///./agent.db"

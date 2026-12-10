@@ -9,6 +9,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -18,6 +19,12 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.agent.approval import (
+    HIGH_RISK_TOOLS,
+    ApprovalStore,
+    PendingApproval,
+    describe_pending_calls,
+)
 from src.agent.context import ContextLimitError, fit_messages
 from src.agent.documents import attachment_context
 from src.agent.graph import create_agent_graph
@@ -55,6 +62,7 @@ config = None
 graph = None
 agent_graphs = {}
 quote_review_graph = None
+approval_store = ApprovalStore()
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
@@ -82,6 +90,12 @@ class ChatResponse(BaseModel):
     steps: int
     tools_used: list[str]
     trace: dict | None = None
+
+
+class ApprovalRequest(BaseModel):
+    approval_id: UUID
+    decision: Literal["approved", "rejected"]
+    reason: str | None = Field(default=None, max_length=200)
 
 
 class ConversationResponse(BaseModel):
@@ -149,6 +163,7 @@ async def lifespan(app: FastAPI):
         graph = None
         agent_graphs = {}
         quote_review_graph = None
+        approval_store.clear()
         await close_mcp_tools()
         sql_tool = registry.get("sql_query")
         if sql_tool:
@@ -328,6 +343,7 @@ async def prepare_chat(request: ChatRequest, session: AsyncSession):
             knowledge_base=request.knowledge_base,
             skill_id=request.skill_id,
             agent_id=request.agent_id,
+            require_approval=Config.from_env().require_tool_approval,
         ),
         initial_results,
     )
@@ -396,6 +412,7 @@ def build_chat_trace(
     verification: dict | None = None,
     auto_routed_skill: str | None = None,
     skill_disclosure: str | None = None,
+    approvals: list[dict] | None = None,
 ) -> dict:
     """生成单轮对话脱敏执行 Trace，绝不包含 API Key 或敏感配置。"""
     settings = Config.from_env()
@@ -433,35 +450,67 @@ def build_chat_trace(
         trace["auto_routed_skill"] = auto_routed_skill
     if skill_disclosure:
         trace["skill_disclosure"] = skill_disclosure
+    if approvals:
+        trace["approvals"] = approvals
     verification_summary = summarize_verification_trace(verification)
     if verification_summary is not None:
         trace["verification"] = verification_summary
     return trace
 
 
-async def run_chat(conversation_id, state, initial_results, session):
-    """按节点输出事件，完成持久化后才发送 done。"""
-    started = time.perf_counter()
+async def _set_last_user_side_effects(
+    session: AsyncSession, conversation_id: str, value: bool
+) -> None:
+    last_user = await session.scalar(
+        select(Message)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.role == "user",
+        )
+        .order_by(Message.created_at.desc())
+        .limit(1)
+    )
+    if last_user is not None:
+        last_user.meta = {**(last_user.meta or {}), "side_effects": value}
+        await session.commit()
+
+
+async def run_chat(
+    conversation_id,
+    state,
+    initial_results,
+    session,
+    *,
+    resumed: PendingApproval | None = None,
+):
+    """按节点输出事件，支持高风险工具人工审批暂停与恢复，完成持久化后才发送 done。"""
+    started = resumed.started if resumed else time.perf_counter()
     yield {
         "type": "thinking",
         "conversation_id": conversation_id,
         "knowledge_base": state.knowledge_base,
     }
-    collected_warnings = list(state.warnings)
-    for warning in state.warnings:
-        yield {"type": "warning", "content": warning}
-    tools = list(initial_results)
-    if initial_results:
+    collected_warnings = list(resumed.warnings) if resumed else list(state.warnings)
+    if not resumed:
+        for warning in state.warnings:
+            yield {"type": "warning", "content": warning}
+    tools = list(resumed.tools) if resumed else list(initial_results)
+    if initial_results and not resumed:
         yield {"type": "tool_result", "results": initial_results}
     final_answer = None
-    steps = 0
-    agent_steps: list[str] = []
+    steps = state.current_step
+    agent_steps: list[str] = list(resumed.agent_steps) if resumed else []
+    approvals: list[dict] = list(resumed.approvals) if resumed else []
     verification = None
     auto_routed_skill = state.auto_routed_skill
     skill_disclosure = state.skill_disclosure
+    live_messages = list(state.messages)
+    paused_calls: list[dict] | None = None
     active_graph = _resolve_active_graph(state.agent_id)
     run_timeout = max(180, Config.from_env().llm_timeout * 2)
     try:
+        if resumed and state.approval_decision == "approved":
+            await _set_last_user_side_effects(session, conversation_id, True)
         async with asyncio.timeout(run_timeout):
             async for event in active_graph.astream(
                 state, config={"recursion_limit": 40}, stream_mode="updates"
@@ -470,6 +519,8 @@ async def run_chat(conversation_id, state, initial_results, session):
                     if not isinstance(data, dict):
                         continue
                     steps = data.get("current_step", steps)
+                    if data.get("messages"):
+                        live_messages.extend(data["messages"])
                     if data.get("verification") is not None:
                         verification = data["verification"]
                     if data.get("auto_routed_skill"):
@@ -482,22 +533,13 @@ async def run_chat(conversation_id, state, initial_results, session):
                     for warning in data.get("warnings", []):
                         collected_warnings.append(str(warning))
                         yield {"type": "warning", "content": warning}
+                    if data.get("pending_approval_calls"):
+                        paused_calls = list(data["pending_approval_calls"])
+                        await _set_last_user_side_effects(session, conversation_id, False)
+                        continue
                     if data.get("tool_calls"):
-                        if any(
-                            call.get("tool") in {"send_email", "write_file", "http_request"}
-                            for call in data["tool_calls"]
-                        ):
-                            last_user = await session.scalar(
-                                select(Message)
-                                .where(
-                                    Message.conversation_id == conversation_id,
-                                    Message.role == "user",
-                                )
-                                .order_by(Message.created_at.desc())
-                                .limit(1)
-                            )
-                            last_user.meta = {**(last_user.meta or {}), "side_effects": True}
-                            await session.commit()
+                        if any(call.get("tool") in HIGH_RISK_TOOLS for call in data["tool_calls"]):
+                            await _set_last_user_side_effects(session, conversation_id, True)
                         yield {"type": "tool_call", "tools": data["tool_calls"]}
                     if data.get("tool_results"):
                         tools.extend(data["tool_results"])
@@ -505,6 +547,40 @@ async def run_chat(conversation_id, state, initial_results, session):
                     if data.get("final_answer") is not None:
                         final_answer = str(data["final_answer"])
                         yield {"type": "message", "content": final_answer}
+
+        if paused_calls:
+            snapshot = AgentState(
+                messages=live_messages,
+                knowledge_base=state.knowledge_base,
+                skill_id=state.skill_id,
+                auto_routed_skill=auto_routed_skill,
+                skill_disclosure=skill_disclosure,
+                agent_id=state.agent_id,
+                current_step=steps,
+                max_steps=state.max_steps,
+                tool_calls=paused_calls,
+                require_approval=state.require_approval,
+                pending_approval_calls=paused_calls,
+            )
+            pending = approval_store.create(
+                conversation_id=conversation_id,
+                state=snapshot,
+                pending_calls=paused_calls,
+                tools=tools,
+                agent_steps=agent_steps,
+                warnings=collected_warnings,
+                approvals=approvals,
+                started=started,
+            )
+            yield {
+                "type": "approval_required",
+                "approval_id": pending.approval_id,
+                "conversation_id": conversation_id,
+                "knowledge_base": state.knowledge_base,
+                "tools": describe_pending_calls(paused_calls),
+            }
+            return
+
         if final_answer is None:
             raise RuntimeError("Agent stopped without a final answer")
         trace = build_chat_trace(
@@ -517,6 +593,7 @@ async def run_chat(conversation_id, state, initial_results, session):
             verification=verification,
             auto_routed_skill=auto_routed_skill,
             skill_disclosure=skill_disclosure,
+            approvals=approvals,
         )
         await save_message(
             session,
@@ -553,12 +630,42 @@ async def run_chat(conversation_id, state, initial_results, session):
     }
 
 
+def _prepare_approval_resume(request: ApprovalRequest) -> tuple[PendingApproval, AgentState]:
+    pending = approval_store.pop(str(request.approval_id))
+    if pending is None:
+        raise HTTPException(404, "审批请求不存在、已过期或已处理")
+    if _resolve_active_graph(pending.state.agent_id) is None:
+        raise HTTPException(503, "Agent graph is not ready")
+    reason = (request.reason or "").strip() or None
+    tool_names = [str(call.get("tool") or "") for call in pending.pending_calls]
+    pending.approvals.append(
+        {
+            "decision": request.decision,
+            "tools": tool_names,
+            "reason": reason,
+        }
+    )
+    decision_label = "已批准执行" if request.decision == "approved" else "已拒绝执行"
+    pending.agent_steps.append(f"人工审批（{decision_label}）：{', '.join(tool_names)}")
+    resumed_state = pending.state.model_copy(
+        update={
+            "approval_decision": request.decision,
+            "approval_reason": reason,
+            "should_continue": True,
+            "pending_approval_calls": [],
+        }
+    )
+    return pending, resumed_state
+
+
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest, session: AsyncSession = Depends(get_session)):
     args = await prepare_chat(request, session)
     async for event in run_chat(*args, session):
         if event["type"] == "error":
             raise HTTPException(502, event["content"])
+        if event["type"] == "approval_required":
+            return JSONResponse(status_code=202, content=event)
         if event["type"] == "done":
             return ChatResponse(**event)
 
@@ -569,6 +676,39 @@ async def chat_stream(request: ChatRequest, session: AsyncSession = Depends(get_
 
     async def generate():
         async for event in run_chat(*args, session):
+            yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/chat/approve", response_model=ChatResponse)
+async def chat_approve(request: ApprovalRequest, session: AsyncSession = Depends(get_session)):
+    pending, resumed_state = _prepare_approval_resume(request)
+    async for event in run_chat(
+        pending.conversation_id, resumed_state, [], session, resumed=pending
+    ):
+        if event["type"] == "error":
+            raise HTTPException(502, event["content"])
+        if event["type"] == "approval_required":
+            return JSONResponse(status_code=202, content=event)
+        if event["type"] == "done":
+            return ChatResponse(**event)
+
+
+@app.post("/chat/approve/stream")
+async def chat_approve_stream(
+    request: ApprovalRequest, session: AsyncSession = Depends(get_session)
+):
+    pending, resumed_state = _prepare_approval_resume(request)
+
+    async def generate():
+        async for event in run_chat(
+            pending.conversation_id, resumed_state, [], session, resumed=pending
+        ):
             yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
 
     return StreamingResponse(

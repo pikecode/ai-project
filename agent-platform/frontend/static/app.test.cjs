@@ -778,3 +778,70 @@ test('trace panel displays auto-routed skill and progressive disclosure status',
     assert.ok(skillRow);
     assert.match(skillRow.textContent, /project-research（渐进式按需加载）/);
 });
+
+test('high-risk approval event renders inline card and resumes stream on user approval', async () => {
+    const {api, context, document} = setup();
+    document.getElementById('message').value = '保存报告到 report.md';
+    let approvePayload = null;
+    context.fetch = async (url, options = {}) => {
+        if (url.startsWith('/api/conversations')) return {ok: true, json: async () => []};
+        if (url === '/api/chat/stream') {
+            return {
+                ok: true,
+                body: stream(
+                    'data: ' + JSON.stringify({
+                        type: 'approval_required',
+                        approval_id: '00000000-0000-0000-0000-000000000001',
+                        conversation_id: 'conv-hitl',
+                        knowledge_base: 'daily',
+                        tools: [{id: 't1', tool: 'write_file', label: '写入本地工作区文件', parameters: {path: 'report.md', content: '<script>safe</script>'}}],
+                    }) + '\n\n'
+                ),
+            };
+        }
+        if (url === '/api/chat/approve/stream') {
+            approvePayload = JSON.parse(options.body);
+            return {
+                ok: true,
+                body: stream(
+                    'data: ' + JSON.stringify({
+                        type: 'done',
+                        conversation_id: 'conv-hitl',
+                        response: '已写入 report.md。',
+                        trace: {
+                            model: 'qwen3.5:4b',
+                            mode: 'profile:general',
+                            knowledge_base: 'daily',
+                            duration_ms: 900,
+                            steps: 2,
+                            tools: [{tool: 'write_file', success: true}],
+                            approvals: [{decision: 'approved', tools: ['write_file']}],
+                        },
+                    }) + '\n\n'
+                ),
+            };
+        }
+        return {ok: true, json: async () => ({})};
+    };
+
+    await api.send();
+    const bubble = document.getElementById('chat').children[1];
+    const card = bubble.children.find(child => child.className === 'approval-card');
+    assert.ok(card);
+    assert.equal(card.children[0].textContent, '需要人工确认高风险操作');
+    const actions = card.children.find(child => child.className === 'approval-actions');
+    assert.equal(actions.children[0].textContent, '批准并继续');
+    assert.equal(actions.children[1].textContent, '拒绝执行');
+
+    // 点击“批准并继续”后恢复流式执行并在 Trace 中记录人工审批。
+    await actions.children[0].onclick();
+    assert.deepEqual(approvePayload, {
+        approval_id: '00000000-0000-0000-0000-000000000001',
+        decision: 'approved',
+    });
+    const details = bubble.children.find(child => child.className === 'trace-panel');
+    assert.ok(details);
+    const approvalRow = details.children[1].children.find(row => row.textContent.includes('人工审批'));
+    assert.ok(approvalRow);
+    assert.match(approvalRow.textContent, /已批准 write_file/);
+});
