@@ -167,6 +167,7 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 		{"GET", "/knowledge/sources"},
 		{"GET", "/knowledge/sources/KB-1234567890abcdef"},
 		{"DELETE", "/knowledge/sources/KB-1234567890abcdef"},
+		{"DELETE", "/knowledge/files"},
 		{"GET", "/modes"},
 		{"PATCH", "/conversations/11111111-1111-1111-1111-111111111111"},
 		{"DELETE", "/conversations/11111111-1111-1111-1111-111111111111"},

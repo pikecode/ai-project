@@ -552,3 +552,39 @@ test('sidebar supports inline conversation rename and two-step delete clearing a
     assert.equal(vm.runInContext('currentConversationId', context), null);
     assert.equal(document.getElementById('chat').children.length, 0);
 });
+
+test('multi-part files group into collapsible card and support atomic whole-file delete', async () => {
+    const {api, context, document} = setup();
+    let grouped = [
+        {source_id: 'KB-1111111111111111', metadata: {title: '员工手册', filename: 'handbook.pdf', version: '2026', part: 1, parts: 2, page: 1}, preview: '第1页正文', chars: 50},
+        {source_id: 'KB-2222222222222222', metadata: {title: '员工手册', filename: 'handbook.pdf', version: '2026', part: 2, parts: 2, page: 2}, preview: '第2页正文', chars: 60},
+        {source_id: 'KB-3333333333333333', metadata: {title: '单页通知', filename: 'notice.md', version: '1.0'}, preview: '通知内容', chars: 20},
+    ];
+    const calls = [];
+    context.fetch = async (url, options = {}) => {
+        const method = options.method || 'GET';
+        calls.push(method + ' ' + url);
+        if (method === 'DELETE' && url.startsWith('/api/knowledge/files')) {
+            grouped = grouped.filter(item => item.metadata.filename !== 'handbook.pdf');
+            return {ok: true, json: async () => ({success: true, deleted: 2, total_documents: 1})};
+        }
+        if (url.includes('/stats')) return {ok: true, json: async () => ({total_documents: grouped.length})};
+        return {ok: true, json: async () => ({sources: grouped})};
+    };
+    await api.loadKnowledgeSources();
+    const list = document.getElementById('knowledge-sources');
+    // 3 条片段应渲染为 2 项：1 个分组卡片（handbook.pdf）+ 1 个单条卡片（notice.md）。
+    assert.equal(list.children.length, 2);
+    const groupCard = list.children[0];
+    assert.match(groupCard.className, /doc-group/);
+    assert.equal(groupCard.children[0].children[0].children[1].textContent, '2 个片段');
+    // 第一次点“删除整份文件”只进入确认态。
+    groupCard.children[0].children[1].children[0].onclick();
+    assert.equal(calls.filter(c => c.startsWith('DELETE ')).length, 0);
+    assert.equal(list.children[0].children[0].children[1].children[0].textContent, '确认删全部 2 片');
+    // 点击确认删除整份文件。
+    await list.children[0].children[0].children[1].children[0].onclick();
+    assert(calls.includes('DELETE /api/knowledge/files?filename=handbook.pdf'));
+    assert.equal(list.children.length, 1);
+    assert.match(document.getElementById('knowledge-sources-status').textContent, /共 2 个片段/);
+});

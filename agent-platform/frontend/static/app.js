@@ -78,6 +78,7 @@ function switchKnowledgeBase() {
     closeSource();
     invalidateKnowledgePreview();
     pendingDeleteSourceId = null;
+    pendingDeleteFilename = null;
     document.getElementById('knowledge-replace').checked = false;
     for (const id of ['message', 'knowledge-docs', 'knowledge-query', 'knowledge-title', 'knowledge-version', 'knowledge-file', 'fileInput']) document.getElementById(id).value = '';
     for (const id of ['search-results', 'knowledge-status', 'knowledge-sources-status', 'context-warning']) document.getElementById(id).textContent = '';
@@ -739,6 +740,7 @@ let knowledgeBusy = false;
 let knowledgeRevision = 0;
 let knowledgeSources = [];
 let pendingDeleteSourceId = null;
+let pendingDeleteFilename = null;
 
 function invalidateKnowledgePreview() {
     knowledgeRevision++;
@@ -892,6 +894,87 @@ function sourceMetaText(info, chars) {
     ].filter(Boolean).join(' · ');
 }
 
+function buildSourceItem(source, library) {
+    const info = source.metadata || {};
+    const item = document.createElement('div');
+    item.className = 'doc-item';
+
+    const header = document.createElement('div');
+    header.className = 'doc-item-header';
+
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'doc-item-title';
+    const title = document.createElement('strong');
+    title.textContent = info.title || '未命名资料';
+    titleGroup.appendChild(title);
+    titleGroup.appendChild(citationButton(source.source_id));
+    header.appendChild(titleGroup);
+
+    const actions = document.createElement('div');
+    actions.className = 'doc-item-actions';
+    if (pendingDeleteSourceId === source.source_id) {
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'danger-btn';
+        confirmBtn.textContent = '确认删除';
+        confirmBtn.onclick = () => deleteKnowledgeSource(source.source_id, library);
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'secondary-btn';
+        cancelBtn.textContent = '取消';
+        cancelBtn.onclick = () => {
+            pendingDeleteSourceId = null;
+            renderKnowledgeSources(library);
+        };
+        actions.appendChild(confirmBtn);
+        actions.appendChild(cancelBtn);
+    } else {
+        const deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'secondary-btn';
+        deleteBtn.textContent = '删除';
+        deleteBtn.onclick = () => {
+            if (knowledgeBusy) return;
+            pendingDeleteFilename = null;
+            pendingDeleteSourceId = source.source_id;
+            renderKnowledgeSources(library);
+        };
+        actions.appendChild(deleteBtn);
+    }
+    header.appendChild(actions);
+    item.appendChild(header);
+
+    const meta = document.createElement('div');
+    meta.className = 'doc-item-meta';
+    meta.textContent = sourceMetaText(info, source.chars);
+    item.appendChild(meta);
+
+    const preview = document.createElement('p');
+    const text = source.preview || '';
+    preview.textContent = text + (source.chars > text.length ? '…' : '');
+    item.appendChild(preview);
+    return item;
+}
+
+function groupKnowledgeSources(sources) {
+    const entries = [];
+    const byFile = new Map();
+    for (const source of sources) {
+        const filename = source.metadata && source.metadata.filename;
+        if (!filename) {
+            entries.push({filename: null, items: [source]});
+            continue;
+        }
+        if (!byFile.has(filename)) {
+            const group = {filename, items: []};
+            byFile.set(filename, group);
+            entries.push(group);
+        }
+        byFile.get(filename).items.push(source);
+    }
+    return entries;
+}
+
 function renderKnowledgeSources(library = currentKnowledgeBase) {
     const target = document.getElementById('knowledge-sources');
     target.replaceChildren();
@@ -899,10 +982,17 @@ function renderKnowledgeSources(library = currentKnowledgeBase) {
         target.textContent = '当前知识库暂无资料。';
         return;
     }
-    for (const source of knowledgeSources) {
-        const info = source.metadata || {};
-        const item = document.createElement('div');
-        item.className = 'doc-item';
+    for (const group of groupKnowledgeSources(knowledgeSources)) {
+        if (!group.filename || group.items.length === 1) {
+            target.appendChild(buildSourceItem(group.items[0], library));
+            continue;
+        }
+        const firstInfo = group.items[0].metadata || {};
+        const versions = [...new Set(group.items.map(item => (item.metadata && item.metadata.version) || '未注明'))];
+        const totalChars = group.items.reduce((sum, item) => sum + (item.chars || 0), 0);
+
+        const card = document.createElement('div');
+        card.className = 'doc-item doc-group';
 
         const header = document.createElement('div');
         header.className = 'doc-item-header';
@@ -910,25 +1000,28 @@ function renderKnowledgeSources(library = currentKnowledgeBase) {
         const titleGroup = document.createElement('div');
         titleGroup.className = 'doc-item-title';
         const title = document.createElement('strong');
-        title.textContent = info.title || '未命名资料';
+        title.textContent = firstInfo.title || group.filename;
+        const badge = document.createElement('span');
+        badge.className = 'doc-group-badge';
+        badge.textContent = group.items.length + ' 个片段';
         titleGroup.appendChild(title);
-        titleGroup.appendChild(citationButton(source.source_id));
+        titleGroup.appendChild(badge);
         header.appendChild(titleGroup);
 
         const actions = document.createElement('div');
         actions.className = 'doc-item-actions';
-        if (pendingDeleteSourceId === source.source_id) {
+        if (pendingDeleteFilename === group.filename) {
             const confirmBtn = document.createElement('button');
             confirmBtn.type = 'button';
             confirmBtn.className = 'danger-btn';
-            confirmBtn.textContent = '确认删除';
-            confirmBtn.onclick = () => deleteKnowledgeSource(source.source_id, library);
+            confirmBtn.textContent = '确认删全部 ' + group.items.length + ' 片';
+            confirmBtn.onclick = () => deleteKnowledgeFile(group.filename, library);
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
             cancelBtn.className = 'secondary-btn';
             cancelBtn.textContent = '取消';
             cancelBtn.onclick = () => {
-                pendingDeleteSourceId = null;
+                pendingDeleteFilename = null;
                 renderKnowledgeSources(library);
             };
             actions.appendChild(confirmBtn);
@@ -937,27 +1030,36 @@ function renderKnowledgeSources(library = currentKnowledgeBase) {
             const deleteBtn = document.createElement('button');
             deleteBtn.type = 'button';
             deleteBtn.className = 'secondary-btn';
-            deleteBtn.textContent = '删除';
+            deleteBtn.textContent = '删除整份文件';
             deleteBtn.onclick = () => {
                 if (knowledgeBusy) return;
-                pendingDeleteSourceId = source.source_id;
+                pendingDeleteSourceId = null;
+                pendingDeleteFilename = group.filename;
                 renderKnowledgeSources(library);
             };
             actions.appendChild(deleteBtn);
         }
         header.appendChild(actions);
-        item.appendChild(header);
+        card.appendChild(header);
 
         const meta = document.createElement('div');
         meta.className = 'doc-item-meta';
-        meta.textContent = sourceMetaText(info, source.chars);
-        item.appendChild(meta);
+        meta.textContent = [group.filename, '版本 ' + versions.join(' / '), totalChars ? '共 ' + totalChars + ' 字' : ''].filter(Boolean).join(' · ');
+        card.appendChild(meta);
 
-        const preview = document.createElement('p');
-        const text = source.preview || '';
-        preview.textContent = text + (source.chars > text.length ? '…' : '');
-        item.appendChild(preview);
-        target.appendChild(item);
+        const details = document.createElement('details');
+        details.className = 'doc-group-parts';
+        if (group.items.some(item => item.source_id === pendingDeleteSourceId)) {
+            details.open = true;
+        }
+        const summary = document.createElement('summary');
+        summary.textContent = '展开查看全部 ' + group.items.length + ' 个片段';
+        details.appendChild(summary);
+        for (const item of group.items) {
+            details.appendChild(buildSourceItem(item, library));
+        }
+        card.appendChild(details);
+        target.appendChild(card);
     }
 }
 
@@ -972,10 +1074,40 @@ async function loadKnowledgeSources() {
         if (!knowledgeSources.some(item => item.source_id === pendingDeleteSourceId)) {
             pendingDeleteSourceId = null;
         }
+        if (!knowledgeSources.some(item => item.metadata && item.metadata.filename === pendingDeleteFilename)) {
+            pendingDeleteFilename = null;
+        }
         renderKnowledgeSources(library);
     } catch (err) {
         if (revision !== viewRevision) return;
         target.textContent = '读取资料列表失败：' + err.message;
+    }
+}
+
+async function deleteKnowledgeFile(filename, library = currentKnowledgeBase) {
+    if (knowledgeBusy) return;
+    const revision = viewRevision;
+    const status = document.getElementById('knowledge-sources-status');
+    knowledgeBusy = true;
+    status.textContent = '正在删除文件 ' + filename + ' 的全部片段…';
+    try {
+        const params = new URLSearchParams({filename});
+        if (library !== 'daily') params.set('knowledge_base', library);
+        const data = await responseJSON(await fetch('/api/knowledge/files?' + params.toString(), {
+            method: 'DELETE',
+        }));
+        pendingDeleteFilename = null;
+        closeSource();
+        if (revision === viewRevision) {
+            status.textContent = '已删除文件 ' + filename + '（共 ' + (data.deleted || 0) + ' 个片段）。';
+            document.getElementById('search-results').textContent = '知识库内容已更新，请重新检索。';
+            await loadKnowledgeStats();
+            await loadKnowledgeSources();
+        }
+    } catch (err) {
+        if (revision === viewRevision) status.textContent = '删除文件失败：' + err.message;
+    } finally {
+        knowledgeBusy = false;
     }
 }
 

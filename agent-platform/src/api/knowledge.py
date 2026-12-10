@@ -225,3 +225,23 @@ async def delete_source(source_id: str, knowledge_base: KnowledgeBase = Query(de
     if not result.get("success"):
         raise HTTPException(503, "删除未完成，请检查知识库服务后重试")
     return {"source_id": source_id, **result}
+
+
+@router.delete("/files")
+async def delete_file_sources(
+    filename: str = Query(min_length=1, max_length=255),
+    knowledge_base: KnowledgeBase = Query(default="daily"),
+):
+    if (
+        not filename.strip()
+        or "/" in filename
+        or "\\" in filename
+        or any(ord(char) < 32 for char in filename)
+    ):
+        raise HTTPException(400, "文件名无效")
+    result = await asyncio.to_thread(knowledge(knowledge_base).delete_by_filename, filename)
+    if result.get("not_found"):
+        raise HTTPException(404, "当前知识库中没有这份文件的资料，可能已被删除或属于其他知识库")
+    if not result.get("success"):
+        raise HTTPException(503, "删除未完成，请检查知识库服务后重试")
+    return {"filename": filename, **result}
