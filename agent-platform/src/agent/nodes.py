@@ -10,7 +10,12 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from src.agent.context import ContextLimitError, fit_messages
-from src.agent.skills import get_skill, load_skill_context
+from src.agent.skills import (
+    build_skill_catalog_prompt,
+    get_skill,
+    load_skill_context,
+    match_skill_for_message,
+)
 from src.config import Config
 from src.tools.base import registry
 from src.tools.rag import get_knowledge_tool
@@ -177,17 +182,52 @@ def reference_error(answer, messages):
     return None
 
 
+def _latest_human_text(messages) -> str:
+    for msg in reversed(messages):
+        if getattr(msg, "type", None) == "human" and isinstance(msg.content, str):
+            return msg.content
+    return ""
+
+
+def _resolve_active_skill(state, profile: str):
+    """解析当前轮次生效的 Skill：显式选择优先，普通模式下支持自动触发路由。"""
+    if state.skill_id:
+        return get_skill(state.skill_id), False
+    if profile == "general" and not state.agent_id:
+        if state.auto_routed_skill:
+            return get_skill(state.auto_routed_skill), True
+        matched = match_skill_for_message(_latest_human_text(state.messages))
+        if matched is not None:
+            return matched, True
+    return None, False
+
+
 async def plan_node(state, llm, profile="general"):
     prompt, allowed = profile_policy(profile)
-    skill = get_skill(state.skill_id)
-    skill_context = load_skill_context(state.skill_id)
-    if skill is not None and skill_context:
-        prompt = SYSTEM_PROMPT + skill_context
-        allowed = frozenset(skill.allowed_tools)
+    skill, is_auto_routed = _resolve_active_skill(state, profile)
+    skill_context = ""
+    disclosure_mode = None
+    extra_prompt_bytes = 0
+    if skill is not None:
+        use_progressive = is_auto_routed or skill.disclosure == "progressive"
+        disclosure_mode = "progressive" if use_progressive else "eager"
+        skill_context = load_skill_context(skill.id, progressive=use_progressive)
+        if skill_context:
+            prompt = SYSTEM_PROMPT + skill_context
+            extra_prompt_bytes = len(skill_context.encode("utf-8"))
+        allowed_set = set(skill.allowed_tools)
+        if use_progressive and registry.get("read_skill_resource") is not None:
+            allowed_set.add("read_skill_resource")
+        allowed = frozenset(allowed_set)
+    elif profile == "general" and registry.get("read_skill_resource") is not None:
+        catalog = build_skill_catalog_prompt()
+        if catalog:
+            prompt = SYSTEM_PROMPT + catalog
+            extra_prompt_bytes = len(catalog.encode("utf-8"))
+
     schemas = registry.list_tools()
     if allowed is not None:
         schemas = [schema for schema in schemas if schema["function"]["name"] in allowed]
-    extra_prompt_bytes = len(skill_context.encode("utf-8")) if skill_context else 0
     messages, removed = fit_messages(
         state.messages, extra_prompt_bytes=extra_prompt_bytes, tools=schemas
     )
@@ -240,7 +280,7 @@ async def plan_node(state, llm, profile="general"):
                 raise ReferenceValidationError("回答引用未通过校验，请重试或核对原文。")
     if not calls and (not isinstance(response.content, str) or not response.content.strip()):
         raise ValueError("模型未返回有效回答。")
-    return {
+    update = {
         "messages": [response],
         "tool_calls": calls,
         "final_answer": None if calls else response.content,
@@ -248,13 +288,23 @@ async def plan_node(state, llm, profile="general"):
         "warnings": (["较早的对话已从本次模型上下文中移除，历史记录仍保留。"] if removed else [])
         + (["引用已按检索结果规范化，请以标识对应的原文为准。"] if references_changed else []),
     }
+    if disclosure_mode is not None:
+        update["skill_disclosure"] = disclosure_mode
+    if is_auto_routed and skill is not None:
+        update["auto_routed_skill"] = skill.id
+        if state.auto_routed_skill != skill.id:
+            update["agent_step"] = f"自动命中 Skill：{skill.label}（渐进式加载）"
+    return update
 
 
 async def execute_node(state, profile="general"):
     _, allowed = profile_policy(profile)
-    skill = get_skill(state.skill_id)
+    skill, is_auto_routed = _resolve_active_skill(state, profile)
     if skill is not None:
-        allowed = frozenset(skill.allowed_tools)
+        allowed_set = set(skill.allowed_tools)
+        if is_auto_routed or skill.disclosure == "progressive":
+            allowed_set.add("read_skill_resource")
+        allowed = frozenset(allowed_set)
     results, messages = [], []
     for call in state.tool_calls:
         name = call["tool"]

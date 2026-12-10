@@ -118,3 +118,129 @@ async def test_modes_endpoint_and_unknown_mode_validation(client):
         await client.post("/chat", json={"message": "测试", "agent_id": "non-existent"})
     ).status_code == 422
     assert (await client.get("/conversations?skill_id=non-existent")).status_code == 422
+
+
+def test_progressive_disclosure_loads_only_skill_md_and_catalogs_extras():
+    eager = skills_module.load_skill_context("ai-product-due-diligence", progressive=False)
+    progressive = skills_module.load_skill_context("ai-product-due-diligence", progressive=True)
+    assert len(progressive) < len(eager) * 0.6
+    assert "SKILL.md" in progressive
+    assert "read_skill_resource" in progressive
+    assert "references/experiment-design.md" in progressive
+
+    # project-research 默认声明为 progressive，只注入 SKILL.md 与示例目录。
+    research_ctx = skills_module.load_skill_context("project-research")
+    assert "渐进式加载" in research_ctx
+    assert "examples/idea-brief.md" in research_ctx
+
+
+async def test_read_skill_resource_tool_reads_declared_file_and_rejects_escape():
+    from src.tools.skill_resource import SkillResourceTool
+
+    tool = SkillResourceTool()
+    res = await tool.execute(
+        skill_id="ai-product-due-diligence",
+        resource_path="references/experiment-design.md",
+    )
+    assert res["success"] is True
+    assert "最小验证实验" in res["content"]
+    assert "SKILL.md" in res["available_resources"]
+
+    with pytest.raises(ValueError, match="未声明资源"):
+        await tool.execute(skill_id="ai-product-due-diligence", resource_path="../secret.md")
+
+
+def test_match_skill_for_message_auto_routes_only_on_clear_trigger():
+    dd = skills_module.match_skill_for_message("帮我做一下这个 AI 产品的立项尽调和商业可行性评估")
+    assert dd is not None and dd.id == "ai-product-due-diligence"
+
+    pr = skills_module.match_skill_for_message("请帮我做一轮项目调研并给出最小验证计划")
+    assert pr is not None and pr.id == "project-research"
+
+    assert skills_module.match_skill_for_message("你好") is None
+    assert skills_module.match_skill_for_message("今天北京天气怎么样？") is None
+
+
+async def test_general_mode_auto_routes_skill_progressively_and_allows_resource_read(monkeypatch):
+    from src.tools.skill_resource import SkillResourceTool
+
+    resource_tool = SkillResourceTool()
+    monkeypatch.setattr(
+        registry,
+        "_tools",
+        {
+            "weather": DummyTool("weather"),
+            "web_search": DummyTool("web_search"),
+            "read_skill_resource": resource_tool,
+        },
+    )
+    llm = DummyLLM(
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "id": "call-skill-ref",
+                    "name": "read_skill_resource",
+                    "args": {
+                        "skill_id": "ai-product-due-diligence",
+                        "resource_path": "references/risk-review.md",
+                    },
+                }
+            ],
+        )
+    )
+    plan_res = await plan_node(
+        AgentState(messages=[HumanMessage(content="帮我做一下这个产品的立项尽调和商业可行性评估")]),
+        llm,
+        profile="general",
+    )
+    assert plan_res["auto_routed_skill"] == "ai-product-due-diligence"
+    assert plan_res["skill_disclosure"] == "progressive"
+    assert "自动命中 Skill" in plan_res["agent_step"]
+    assert {schema["function"]["name"] for schema in llm.schemas} == {
+        "web_search",
+        "read_skill_resource",
+    }
+
+    exec_res = await execute_node(
+        AgentState(
+            messages=[],
+            auto_routed_skill="ai-product-due-diligence",
+            tool_calls=plan_res["tool_calls"],
+        ),
+        profile="general",
+    )
+    assert exec_res["tool_results"][0]["success"] is True
+    assert exec_res["tool_results"][0]["result"]["resource_path"] == "references/risk-review.md"
+
+    blocked = await execute_node(
+        AgentState(
+            messages=[],
+            auto_routed_skill="ai-product-due-diligence",
+            tool_calls=[{"id": "call-blocked", "tool": "weather", "parameters": {}}],
+        ),
+        profile="general",
+    )
+    assert blocked["tool_results"][0]["success"] is False
+    assert "不允许" in blocked["tool_results"][0]["error"]
+
+
+async def test_knowledge_profile_never_auto_routes_skills_or_exposes_skill_resource(monkeypatch):
+    from src.tools.skill_resource import SkillResourceTool
+
+    monkeypatch.setattr(
+        registry,
+        "_tools",
+        {
+            "knowledge_search": DummyTool("knowledge_search"),
+            "read_skill_resource": SkillResourceTool(),
+        },
+    )
+    llm = DummyLLM(AIMessage(content="现有资料不足。"))
+    res = await plan_node(
+        AgentState(messages=[HumanMessage(content="帮我做一下这个产品的立项尽调")]),
+        llm,
+        profile="knowledge",
+    )
+    assert "auto_routed_skill" not in res
+    assert [schema["function"]["name"] for schema in llm.schemas] == ["knowledge_search"]

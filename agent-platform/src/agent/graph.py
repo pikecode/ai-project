@@ -35,13 +35,14 @@ def create_agent_graph(base_url="http://localhost:11434/v1", model="qwen3.5:4b")
     routed_llms = {}
 
     def select_llm(state: AgentState):
-        if not state.skill_id:
+        active_skill = state.skill_id or state.auto_routed_skill
+        if not active_skill:
             return default_llm
         target = resolve_llm_target(
             Config.from_env(),
             base_url=base_url,
             model=model,
-            skill_id=state.skill_id,
+            skill_id=active_skill,
             profile=profile,
         )
         if not target.routed or target == default_target:

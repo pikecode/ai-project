@@ -3,6 +3,7 @@
   "description": "Skill 模式加载立项调研流程和参考资料，只开放联网搜索。",
   "example": "评估一个面向自由职业者的 AI 报价工具，目标市场为中国大陆。请调研竞品、付费意愿和主要风险，并设计一周内可执行的验证实验。需要搜索并引用来源。",
   "allowed_tools": ["web_search"],
+  "triggers": ["立项尽调", "产品尽调", "商业可行性", "go/no-go", "付费意愿", "AI产品立项", "AI 产品立项"],
   "files": [
     "SKILL.md",
     "references/feasibility-and-cost.md",

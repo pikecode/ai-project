@@ -16,6 +16,8 @@ class AgentState(BaseModel):
     messages: Annotated[Sequence[BaseMessage], add_messages]
     knowledge_base: KnowledgeBase = "daily"
     skill_id: str | None = None
+    auto_routed_skill: str | None = None
+    skill_disclosure: str | None = None
     agent_id: str | None = None
     review_notes: str | None = None
     agent_step: str | None = None

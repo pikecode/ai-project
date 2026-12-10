@@ -13,6 +13,7 @@ SUPPORTED_POST_VERIFIERS = frozenset(
     {"required_sections", "quote_arithmetic_reported", "citation_integrity"}
 )
 SUPPORTED_REASONING_EFFORTS = frozenset({"", "none", "low", "medium", "high"})
+SUPPORTED_DISCLOSURES = frozenset({"eager", "progressive"})
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,8 @@ class SkillSpec:
     allowed_tools: tuple[str, ...]
     files: tuple[str, ...]
     directory: Path
+    disclosure: str = "eager"
+    triggers: tuple[str, ...] = ()
 
     def to_public_dict(self) -> dict:
         return {
@@ -33,6 +36,8 @@ class SkillSpec:
             "description": self.description,
             "example": self.example,
             "allowed_tools": list(self.allowed_tools),
+            "disclosure": self.disclosure,
+            "triggers": list(self.triggers),
         }
 
 
@@ -158,6 +163,16 @@ def _load_skill_spec(skill_dir: Path) -> SkillSpec:
     ):
         raise ValueError(f"Skill 清单 allowed_tools 字段无效：{skill_id}")
 
+    disclosure = str(manifest.get("disclosure") or "eager").strip().lower()
+    if disclosure not in SUPPORTED_DISCLOSURES:
+        raise ValueError(f"Skill 清单 disclosure 字段无效：{skill_id}")
+
+    raw_triggers = manifest.get("triggers", [])
+    if not isinstance(raw_triggers, list) or not all(
+        isinstance(item, str) and item.strip() for item in raw_triggers
+    ):
+        raise ValueError(f"Skill 清单 triggers 字段无效：{skill_id}")
+
     label = str(manifest.get("label") or frontmatter.get("heading") or skill_id).strip()
     description = str(
         manifest.get("description") or frontmatter.get("description") or f"Skill 模式：{label}"
@@ -172,6 +187,8 @@ def _load_skill_spec(skill_dir: Path) -> SkillSpec:
         allowed_tools=tuple(raw_tools),
         files=files,
         directory=skill_dir.resolve(),
+        disclosure=disclosure,
+        triggers=tuple(item.strip() for item in raw_triggers),
     )
 
 
@@ -335,10 +352,37 @@ def get_agent(agent_id: str | None, agents_dir: Path | None = None) -> AgentSpec
     return agents[agent_id]
 
 
-def load_skill_context(skill_id: str | None, skills_dir: Path | None = None) -> str:
+def load_skill_context(
+    skill_id: str | None,
+    skills_dir: Path | None = None,
+    *,
+    progressive: bool | None = None,
+) -> str:
     spec = get_skill(skill_id, skills_dir=skills_dir)
     if spec is None:
         return ""
+    use_progressive = spec.disclosure == "progressive" if progressive is None else progressive
+    if use_progressive:
+        entry_rel = "SKILL.md" if "SKILL.md" in spec.files else spec.files[0]
+        entry_path = _safe_skill_file(spec.directory, entry_rel)
+        if not entry_path.is_file():
+            raise RuntimeError(f"Skill 文件缺失：{entry_rel}")
+        sections = [f"\n\n--- {entry_rel} ---\n{entry_path.read_text(encoding='utf-8')}"]
+        extras = [rel for rel in spec.files if rel != entry_rel]
+        if extras:
+            listing = []
+            for rel in extras:
+                path = _safe_skill_file(spec.directory, rel)
+                size = path.stat().st_size if path.is_file() else 0
+                listing.append(f"- {rel}（约 {size} 字节）")
+            sections.append(
+                "\n\n--- 按需参考资料目录（渐进式加载）---\n"
+                f"需要查阅以下详细规范或模板时，调用工具 read_skill_resource"
+                f'(skill_id="{spec.id}", resource_path="相对路径") 按需读取：\n'
+                + "\n".join(listing)
+            )
+        return "\n\n以下是当前任务的 Skill 核心指引（渐进式加载）：" + "".join(sections)
+
     files = []
     for relative_path in spec.files:
         path = _safe_skill_file(spec.directory, relative_path)
@@ -346,6 +390,71 @@ def load_skill_context(skill_id: str | None, skills_dir: Path | None = None) -> 
             raise RuntimeError(f"Skill 文件缺失：{relative_path}")
         files.append(f"\n\n--- {relative_path} ---\n{path.read_text(encoding='utf-8')}")
     return "\n\n以下是当前任务的 Skill 指引和参考资料：" + "".join(files)
+
+
+def read_skill_resource_file(
+    skill_id: str,
+    resource_path: str = "SKILL.md",
+    skills_dir: Path | None = None,
+) -> dict:
+    """安全读取单个声明式 Skill 内的指定文档（用于渐进式披露）。"""
+    spec = get_skill(skill_id, skills_dir=skills_dir)
+    if spec is None:
+        raise ValueError("未知的 Skill")
+    normalized = str(resource_path or "SKILL.md").strip()
+    if normalized not in spec.files:
+        raise ValueError(
+            f"Skill {spec.id} 未声明资源 {normalized}；可用资源：{', '.join(spec.files)}"
+        )
+    target = _safe_skill_file(spec.directory, normalized)
+    if not target.is_file():
+        raise RuntimeError(f"Skill 文件缺失：{normalized}")
+    return {
+        "skill_id": spec.id,
+        "resource_path": normalized,
+        "content": target.read_text(encoding="utf-8"),
+        "available_resources": list(spec.files),
+    }
+
+
+def build_skill_catalog_prompt(skills_dir: Path | None = None) -> str:
+    """构建轻量 Skill 目录提示词，供普通助手按需调用 read_skill_resource。"""
+    skills = discover_skills(skills_dir)
+    if not skills:
+        return ""
+    lines = [f"- {spec.id}（{spec.label}）：{spec.description}" for spec in skills.values()]
+    return "\n\n可用专业 Skill 目录（仅在任务明确匹配时，先调用 read_skill_resource 读取对应 SKILL.md 再执行）：\n" + "\n".join(
+        lines
+    )
+
+
+def match_skill_for_message(message: str, skills_dir: Path | None = None) -> SkillSpec | None:
+    """基于声明式 triggers 与名称做确定性 Skill 自动路由，零额外模型调用开销。"""
+    text = (message or "").strip().lower()
+    if len(text) < 4:
+        return None
+    skills = discover_skills(skills_dir)
+    best_spec: SkillSpec | None = None
+    best_score = (0, 0)
+    for spec in skills.values():
+        score = 0
+        matched_chars = 0
+        if spec.id.lower() in text:
+            score += 3
+            matched_chars += len(spec.id)
+        label_core = re.sub(r"\s*skill\s*$", "", spec.label, flags=re.IGNORECASE).strip().lower()
+        if len(label_core) >= 4 and label_core in text:
+            score += 3
+            matched_chars += len(label_core)
+        for trigger in spec.triggers:
+            token = trigger.lower()
+            if token and token in text:
+                score += 2
+                matched_chars += len(token)
+        if score >= 2 and (score, matched_chars) > best_score:
+            best_score = (score, matched_chars)
+            best_spec = spec
+    return best_spec
 
 
 def load_agent_prompt(spec: AgentSpec, stage: WorkflowStageSpec) -> str:
