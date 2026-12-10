@@ -115,8 +115,35 @@ function switchSkillMode() {
 function fillSkillExample() {
     const mode = currentSkill ? findMode('skill', currentSkill) : currentAgent ? findMode('agent', currentAgent) : null;
     if (!mode || !mode.example) return;
-    document.getElementById('message').value = mode.example;
-    if (typeof document.getElementById('message').focus === 'function') document.getElementById('message').focus();
+    const input = document.getElementById('message');
+    input.value = mode.example;
+    autoResizeComposer();
+    if (typeof input.focus === 'function') input.focus();
+}
+function launchStarter(target) {
+    if (target === 'pdf') {
+        const fileInput = document.getElementById('fileInput');
+        if (fileInput && typeof fileInput.click === 'function') fileInput.click();
+        return;
+    }
+    const selector = document.getElementById('skill-mode');
+    selector.value = target;
+    switchSkillMode();
+    fillSkillExample();
+}
+function autoResizeComposer() {
+    const input = document.getElementById('message');
+    if (!input || !input.style) return;
+    input.style.height = 'auto';
+    if (typeof input.scrollHeight === 'number' && input.scrollHeight > 0) {
+        input.style.height = Math.min(input.scrollHeight, 180) + 'px';
+    }
+}
+let conversationFilter = '';
+function filterConversations() {
+    const box = document.getElementById('conversation-search');
+    conversationFilter = (box ? box.value : '').trim().toLowerCase();
+    renderConversations();
 }
 let currentConversationId = null;
 let cachedConversations = [];
@@ -227,6 +254,7 @@ function buildMarkdownExport(text, trace = null) {
 }
 
 async function copyMessageText(text, button) {
+    const originalLabel = button ? button.textContent : '复制内容';
     try {
         if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
             throw new Error('当前浏览器环境不支持一键复制');
@@ -235,7 +263,7 @@ async function copyMessageText(text, button) {
         if (button) button.textContent = '已复制';
         taskStatus('已复制内容到剪贴板');
         if (typeof setTimeout === 'function' && button) {
-            setTimeout(() => { button.textContent = '复制内容'; }, 1500);
+            setTimeout(() => { button.textContent = originalLabel; }, 1500);
         }
     } catch (err) {
         taskStatus('复制失败：' + err.message);
@@ -317,7 +345,17 @@ async function responseJSON(response) {
 function renderConversations() {
     const container = document.getElementById('conversations');
     container.replaceChildren();
-    for (const c of cachedConversations) {
+    const visible = conversationFilter
+        ? cachedConversations.filter(c => (c.title || '未命名会话').toLowerCase().includes(conversationFilter))
+        : cachedConversations;
+    if (!visible.length && conversationFilter) {
+        const empty = document.createElement('div');
+        empty.className = 'conversation-empty';
+        empty.textContent = '没有匹配的会话';
+        container.appendChild(empty);
+        return;
+    }
+    for (const c of visible) {
         const row = document.createElement('div');
         const editing = editingConversationId === c.id || pendingDeleteConversationId === c.id;
         row.className = 'conversation-row' + (c.id === currentConversationId ? ' active' : '') + (editing ? ' editing' : '');
@@ -501,7 +539,7 @@ function newChat() {
     lastAttempt = null;
     editingConversationId = null;
     pendingDeleteConversationId = null;
-    taskStatus("就绪");
+    taskStatus("");
     document.getElementById("retry").hidden = true;
     currentConversationId = null;
     selectedFileUrl = null;
@@ -599,8 +637,12 @@ async function send(retry = false) {
     if (!text) return;
     if (!retry) {
         addMessage(text, 'user');
-        lastAttempt = {text, attachment: selectedFileUrl, accepted: false, canRetry: true,
-            assistant: addMessage('正在处理…', 'assistant')};
+        const placeholder = addMessage('正在思考…', 'assistant');
+        placeholder.className = 'message assistant is-thinking';
+        lastAttempt = {text, attachment: selectedFileUrl, accepted: false, canRetry: true, assistant: placeholder};
+    } else if (lastAttempt && lastAttempt.assistant) {
+        lastAttempt.assistant.className = 'message assistant is-thinking';
+        lastAttempt.assistant.textContent = '正在重新处理…';
     }
     const attempt = lastAttempt;
     isStreaming = true;
@@ -630,13 +672,24 @@ async function send(retry = false) {
                 currentConversationId = event.conversation_id;
                 attempt.accepted = true;
             }
-            if (event.type === 'thinking') taskStatus('模型正在处理…');
-            if (event.type === 'agent_step') taskStatus(event.content);
+            if (event.type === 'thinking') {
+                taskStatus('模型正在思考…');
+                if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = '模型正在思考…';
+            }
+            if (event.type === 'agent_step') {
+                taskStatus(event.content);
+                if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = event.content + '…';
+            }
             if (event.type === 'warning') showWarning(event.content);
-            if (event.type === 'message') updateMessage(attempt.assistant, event.content);
+            if (event.type === 'message') {
+                attempt.assistant.className = 'message assistant';
+                updateMessage(attempt.assistant, event.content);
+            }
             if (event.type === 'tool_call') {
                 const labels = {knowledge_search: '检索知识库', read_file: '读取文件', sql_query: '查询数据库', pdf_extract: '提取 PDF', send_email: '发送邮件', write_file: '写入文件', http_request: '请求外部服务'};
-                taskStatus('正在' + event.tools.map(t => labels[t.tool] || '使用工具').join('、') + '…');
+                const statusMsg = '正在' + event.tools.map(t => labels[t.tool] || '使用工具').join('、') + '…';
+                taskStatus(statusMsg);
+                if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = statusMsg;
                 if (event.tools.some(t => ['send_email', 'write_file', 'http_request'].includes(t.tool))) {
                     attempt.canRetry = false;
                 }
@@ -644,12 +697,16 @@ async function send(retry = false) {
             if (event.type === 'error') throw new Error(event.content);
             if (event.type === 'done') {
                 completed = true;
+                attempt.assistant.className = 'message assistant';
                 updateMessage(attempt.assistant, event.response, event.trace || null, true);
                 taskStatus('已完成');
             }
         });
         if (!completed) throw new Error('任务未完成，连接已中断');
-        if (input.value.trim() === text) input.value = '';
+        if (input.value.trim() === text) {
+            input.value = '';
+            autoResizeComposer();
+        }
         selectedFileUrl = null;
         document.getElementById('selected-file').textContent = '';
         lastAttempt = null;
@@ -660,6 +717,7 @@ async function send(retry = false) {
             showWarning('任务接收状态尚未确认，请先查看历史记录，再决定是否重新提交。');
         }
         const message = canceled ? '已取消本次请求。' : '处理失败：' + err.message;
+        attempt.assistant.className = 'message assistant';
         updateMessage(attempt.assistant, message);
         taskStatus(message);
         if (!attempt.canRetry && attempt.accepted) showWarning('任务已尝试写入或发送操作，请先确认结果，再重新提交；此处不提供一键重试。');
@@ -685,8 +743,45 @@ async function loadRuntime() {
 }
 
 document.getElementById('message').addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.isComposing) send();
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        send();
+    }
 });
+document.getElementById('message').addEventListener('input', autoResizeComposer);
+document.getElementById('knowledge-query').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) searchKnowledge();
+});
+function onKnowledgeFileChange() {
+    invalidateKnowledgePreview();
+    const file = document.getElementById('knowledge-file').files[0];
+    const label = document.getElementById('knowledge-file-label');
+    if (label) {
+        label.textContent = file
+            ? file.name + '（' + Math.max(1, Math.round(file.size / 1024)) + ' KB）'
+            : '拖拽文件到此处，或点击选择文件';
+    }
+}
+const dropzone = document.getElementById('knowledge-dropzone');
+if (dropzone && typeof dropzone.addEventListener === 'function') {
+    dropzone.addEventListener('dragover', event => {
+        event.preventDefault();
+        dropzone.className = 'dropzone is-dragover';
+    });
+    dropzone.addEventListener('dragleave', () => {
+        dropzone.className = 'dropzone';
+    });
+    dropzone.addEventListener('drop', event => {
+        event.preventDefault();
+        dropzone.className = 'dropzone';
+        const files = event.dataTransfer && event.dataTransfer.files;
+        if (files && files.length) {
+            const input = document.getElementById('knowledge-file');
+            try { input.files = files; } catch (err) {}
+            onKnowledgeFileChange();
+        }
+    });
+}
 loadConversations();
 loadRuntime();
 loadModes();
@@ -838,21 +933,239 @@ function citationButton(id) {
     return button;
 }
 
-function renderCitations(element, text) {
-    const matches = [...text.matchAll(/\bKB-[a-f0-9]{16}\b/g)];
-    if (!matches.length) { element.textContent = text; return; }
-    element.replaceChildren();
+function renderInlineContent(parent, text) {
+    const pattern = /(\bKB-[a-f0-9]{16}\b|\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
     let cursor = 0;
-    for (const match of matches) {
-        const span = document.createElement('span');
-        span.textContent = text.slice(cursor, match.index);
-        element.appendChild(span);
-        element.appendChild(citationButton(match[0]));
-        cursor = match.index + match[0].length;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+        if (match.index > cursor) {
+            const span = document.createElement('span');
+            span.textContent = text.slice(cursor, match.index);
+            parent.appendChild(span);
+        }
+        const token = match[0];
+        if (token.startsWith('KB-')) {
+            parent.appendChild(citationButton(token));
+        } else if (token.startsWith('**') && token.endsWith('**')) {
+            const strong = document.createElement('strong');
+            renderInlineContent(strong, token.slice(2, -2));
+            parent.appendChild(strong);
+        } else if (token.startsWith('`') && token.endsWith('`')) {
+            const code = document.createElement('code');
+            code.className = 'md-inline-code';
+            code.textContent = token.slice(1, -1);
+            parent.appendChild(code);
+        }
+        cursor = match.index + token.length;
     }
-    const tail = document.createElement('span');
-    tail.textContent = text.slice(cursor);
-    element.appendChild(tail);
+    if (cursor < text.length) {
+        const tail = document.createElement('span');
+        tail.textContent = text.slice(cursor);
+        parent.appendChild(tail);
+    }
+}
+
+function parseTableRow(line) {
+    return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+}
+
+function isTableSeparator(line) {
+    return /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
+}
+
+function renderMarkdownDOM(element, text) {
+    const body = document.createElement('div');
+    body.className = 'md-body';
+    const lines = text.replace(/\r\n/g, '\n').split('\n');
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        if (!line.trim()) { i++; continue; }
+
+        // 围栏代码块
+        const fence = line.match(/^```(.*)$/);
+        if (fence) {
+            const lang = fence[1].trim().split(/\s+/)[0] || 'text';
+            const codeLines = [];
+            i++;
+            while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+                codeLines.push(lines[i]);
+                i++;
+            }
+            if (i < lines.length) i++;
+            const codeText = codeLines.join('\n');
+            const box = document.createElement('div');
+            box.className = 'md-code-block';
+            const header = document.createElement('div');
+            header.className = 'md-code-header';
+            const langLabel = document.createElement('span');
+            langLabel.textContent = lang;
+            const copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'md-code-copy';
+            copyBtn.textContent = '复制代码';
+            copyBtn.onclick = () => copyMessageText(codeText, copyBtn);
+            header.appendChild(langLabel);
+            header.appendChild(copyBtn);
+            const pre = document.createElement('pre');
+            const code = document.createElement('code');
+            code.textContent = codeText;
+            pre.appendChild(code);
+            box.appendChild(header);
+            box.appendChild(pre);
+            body.appendChild(box);
+            continue;
+        }
+
+        // 水平分隔线
+        if (/^\s*(?:---|\*\*\*|___)\s*$/.test(line)) {
+            body.appendChild(document.createElement('hr'));
+            i++;
+            continue;
+        }
+
+        // 标题 #..####
+        const heading = line.match(/^(#{1,4})\s+(.*)$/);
+        if (heading) {
+            const h = document.createElement('h' + heading[1].length);
+            renderInlineContent(h, heading[2].trim());
+            body.appendChild(h);
+            i++;
+            continue;
+        }
+
+        // Markdown 表格
+        if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+            const wrap = document.createElement('div');
+            wrap.className = 'md-table-wrap';
+            const table = document.createElement('table');
+            table.className = 'md-table';
+            const thead = document.createElement('thead');
+            const headRow = document.createElement('tr');
+            for (const cell of parseTableRow(line)) {
+                const th = document.createElement('th');
+                renderInlineContent(th, cell);
+                headRow.appendChild(th);
+            }
+            thead.appendChild(headRow);
+            table.appendChild(thead);
+            i += 2;
+            const tbody = document.createElement('tbody');
+            while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+                const tr = document.createElement('tr');
+                for (const cell of parseTableRow(lines[i])) {
+                    const td = document.createElement('td');
+                    renderInlineContent(td, cell);
+                    tr.appendChild(td);
+                }
+                tbody.appendChild(tr);
+                i++;
+            }
+            table.appendChild(tbody);
+            wrap.appendChild(table);
+            body.appendChild(wrap);
+            continue;
+        }
+
+        // 引用块
+        if (/^\s*>\s?/.test(line)) {
+            const quoteLines = [];
+            while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+                quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+                i++;
+            }
+            const bq = document.createElement('blockquote');
+            renderInlineContent(bq, quoteLines.join('\n'));
+            body.appendChild(bq);
+            continue;
+        }
+
+        // 无序列表（含任务清单 - [ ] / - [x]）
+        if (/^\s*[-*+]\s+/.test(line)) {
+            const ul = document.createElement('ul');
+            while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+                const rawItem = lines[i].replace(/^\s*[-*+]\s+/, '');
+                const li = document.createElement('li');
+                const task = rawItem.match(/^\[([ xX])\]\s+(.+)$/);
+                if (task) {
+                    li.className = 'md-task';
+                    const box = document.createElement('span');
+                    box.className = 'md-task-box';
+                    box.textContent = task[1] === ' ' ? '[ ]' : '[x]';
+                    const content = document.createElement('span');
+                    renderInlineContent(content, task[2]);
+                    li.appendChild(box);
+                    li.appendChild(content);
+                } else {
+                    renderInlineContent(li, rawItem);
+                }
+                ul.appendChild(li);
+                i++;
+            }
+            body.appendChild(ul);
+            continue;
+        }
+
+        // 有序列表
+        if (/^\s*\d+\.\s+/.test(line)) {
+            const ol = document.createElement('ol');
+            while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+                const li = document.createElement('li');
+                renderInlineContent(li, lines[i].replace(/^\s*\d+\.\s+/, ''));
+                ol.appendChild(li);
+                i++;
+            }
+            body.appendChild(ol);
+            continue;
+        }
+
+        // 普通段落
+        const paraLines = [];
+        while (
+            i < lines.length &&
+            lines[i].trim() &&
+            !/^```/.test(lines[i]) &&
+            !/^#{1,4}\s+/.test(lines[i]) &&
+            !/^\s*[-*+]\s+/.test(lines[i]) &&
+            !/^\s*\d+\.\s+/.test(lines[i]) &&
+            !/^\s*>\s?/.test(lines[i]) &&
+            !/^\s*(?:---|\*\*\*|___)\s*$/.test(lines[i]) &&
+            !(lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
+        ) {
+            paraLines.push(lines[i]);
+            i++;
+        }
+        if (!paraLines.length) {
+            paraLines.push(lines[i]);
+            i++;
+        }
+        const p = document.createElement('p');
+        paraLines.forEach((pLine, idx) => {
+            if (idx > 0) p.appendChild(document.createElement('br'));
+            renderInlineContent(p, pLine);
+        });
+        body.appendChild(p);
+    }
+    element.replaceChildren();
+    element.appendChild(body);
+    if (!String(element.className || '').includes('rich-markdown')) {
+        element.className = (element.className ? element.className + ' ' : '') + 'rich-markdown';
+    }
+}
+
+function renderCitations(element, text) {
+    const hasMarkdown = /(?:^|\n)\s*(?:#{1,4}\s|[-*+]\s|\d+\.\s|>\s|```|\|[^\n]+\|\s*\n\s*\|[-:\s|]+\|)|\*\*[^*\n]+\*\*|`[^`\n]+`/m.test(text);
+    const hasCitation = /\bKB-[a-f0-9]{16}\b/.test(text);
+    if (!hasMarkdown && !hasCitation) {
+        element.textContent = text;
+        return;
+    }
+    if (!hasMarkdown) {
+        element.replaceChildren();
+        renderInlineContent(element, text);
+        return;
+    }
+    renderMarkdownDOM(element, text);
 }
 
 let sourceRequest = 0;
