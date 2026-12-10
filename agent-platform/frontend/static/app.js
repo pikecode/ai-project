@@ -193,7 +193,89 @@ function appendTracePanel(element, trace) {
     element.appendChild(details);
 }
 
-function addMessage(text, role, meta = '', trace = null) {
+function exportFilename(trace = null) {
+    const rawMode = (trace && trace.mode)
+        ? String(trace.mode).replace(/^(?:agent|skill|profile):/, '')
+        : currentAgent || currentSkill || 'assistant-reply';
+    const prefix = rawMode.replace(/[^a-zA-Z0-9_-]/g, '-') || 'assistant-reply';
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const stamp = '' + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate())
+        + '-' + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+    return prefix + '-' + stamp + '.md';
+}
+
+function buildMarkdownExport(text, trace = null) {
+    const modeObj = currentAgent
+        ? findMode('agent', currentAgent)
+        : currentSkill
+            ? findMode('skill', currentSkill)
+            : null;
+    const modeLabel = (modeObj && modeObj.label) || (trace && trace.mode) || '普通助手';
+    const kb = (trace && trace.knowledge_base) || currentKnowledgeBase;
+    const header = [
+        '> 导出模式：' + modeLabel,
+        '> 知识库：' + (kb === 'test' ? '测试知识库' : '日常知识库'),
+        trace && trace.model ? '> 模型：' + trace.model + (typeof trace.duration_ms === 'number' ? '（' + formatDuration(trace.duration_ms) + '）' : '') : '',
+        '> 导出时间：' + new Date().toISOString(),
+    ].filter(Boolean).join('\n');
+    return header + '\n\n' + text + '\n';
+}
+
+async function copyMessageText(text, button) {
+    try {
+        if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+            throw new Error('当前浏览器环境不支持一键复制');
+        }
+        await navigator.clipboard.writeText(text);
+        if (button) button.textContent = '已复制';
+        taskStatus('已复制内容到剪贴板');
+        if (typeof setTimeout === 'function' && button) {
+            setTimeout(() => { button.textContent = '复制内容'; }, 1500);
+        }
+    } catch (err) {
+        taskStatus('复制失败：' + err.message);
+    }
+}
+
+function exportMarkdown(text, trace = null) {
+    const filename = exportFilename(trace);
+    const content = buildMarkdownExport(text, trace);
+    if (typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        taskStatus('当前浏览器环境不支持文件导出');
+        return null;
+    }
+    const blob = new Blob([content], {type: 'text/markdown;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    if (typeof link.click === 'function') link.click();
+    if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+    taskStatus('已导出 ' + filename);
+    return {filename, content};
+}
+
+function appendMessageActions(element, text, trace = null) {
+    if (!text || !text.trim()) return;
+    const bar = document.createElement('div');
+    bar.className = 'message-actions';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'msg-action-btn';
+    copyBtn.textContent = '复制内容';
+    copyBtn.onclick = () => copyMessageText(text, copyBtn);
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'msg-action-btn';
+    exportBtn.textContent = '导出 .md';
+    exportBtn.onclick = () => exportMarkdown(text, trace);
+    bar.appendChild(copyBtn);
+    bar.appendChild(exportBtn);
+    element.appendChild(bar);
+}
+
+function addMessage(text, role, meta = '', trace = null, exportable = false) {
     const div = document.createElement('div');
     div.className = 'message ' + role;
     if (role === "assistant") renderCitations(div, text);
@@ -204,6 +286,7 @@ function addMessage(text, role, meta = '', trace = null) {
         detail.textContent = meta;
         div.appendChild(detail);
     }
+    if (role === 'assistant' && exportable) appendMessageActions(div, text, trace);
     if (role === 'assistant' && trace) appendTracePanel(div, trace);
     const chat = document.getElementById('chat');
     chat.appendChild(div);
@@ -211,8 +294,9 @@ function addMessage(text, role, meta = '', trace = null) {
     return div;
 }
 
-function updateMessage(element, text, trace = null) {
+function updateMessage(element, text, trace = null, exportable = false) {
     renderCitations(element, text);
+    if (exportable) appendMessageActions(element, text, trace);
     if (trace) appendTracePanel(element, trace);
     const chat = document.getElementById('chat');
     chat.scrollTop = chat.scrollHeight;
@@ -257,7 +341,7 @@ async function loadConversation(id) {
     try {
         const messages = await responseJSON(await fetch(modeURL(libraryURL('/api/conversations/' + encodeURIComponent(id) + '/messages'))));
         if (revision !== viewRevision) return;
-        messages.forEach(m => addMessage(m.content, m.role, m.attachment ? '附件：PDF' : '', m.trace || null));
+        messages.forEach(m => addMessage(m.content, m.role, m.attachment ? '附件：PDF' : '', m.trace || null, m.role === 'assistant'));
         await loadConversations();
     } catch (err) {
         if (revision !== viewRevision) return;
@@ -412,7 +496,7 @@ async function send(retry = false) {
             if (event.type === 'error') throw new Error(event.content);
             if (event.type === 'done') {
                 completed = true;
-                updateMessage(attempt.assistant, event.response, event.trace || null);
+                updateMessage(attempt.assistant, event.response, event.trace || null, true);
                 taskStatus('已完成');
             }
         });
