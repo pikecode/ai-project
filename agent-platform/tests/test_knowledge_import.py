@@ -356,3 +356,54 @@ async def test_import_can_atomically_replace_same_filename_without_touching_othe
         "travel.md": "2.0",
         "other.md": "1.0",
     }
+
+
+async def test_delete_file_sources_atomically_removes_all_parts_of_filename(client):
+    from src.tools.rag import get_knowledge_tool
+
+    daily = get_knowledge_tool("daily")
+    test_lib = get_knowledge_tool("test")
+    daily.model = Embedding()
+    test_lib.model = Embedding()
+
+    pdf_preview = (
+        await client.post(
+            "/knowledge/preview",
+            files={"file": ("handbook.pdf", text_pdf(3))},
+            data={"version": "2026"},
+        )
+    ).json()
+    other_preview = (
+        await client.post(
+            "/knowledge/preview",
+            files={"file": ("keep.md", "# 保留文件\n版本：1.0\n\n不应被删除。".encode())},
+        )
+    ).json()
+    test_pdf_preview = (
+        await client.post(
+            "/knowledge/preview?knowledge_base=test",
+            files={"file": ("handbook.pdf", text_pdf(2))},
+        )
+    ).json()
+    assert len(pdf_preview["payload"]["parts"]) == 3
+    assert (await client.post("/knowledge/import", json=pdf_preview)).status_code == 200
+    assert (await client.post("/knowledge/import", json=other_preview)).status_code == 200
+    assert (
+        await client.post("/knowledge/import?knowledge_base=test", json=test_pdf_preview)
+    ).status_code == 200
+
+    # 非法路径名返回 400，不存在文件返回 404。
+    assert (await client.delete("/knowledge/files?filename=../secret.pdf")).status_code == 400
+    assert (await client.delete("/knowledge/files?filename=missing.pdf")).status_code == 404
+
+    deleted = await client.delete("/knowledge/files?filename=handbook.pdf")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] == 3
+    assert deleted.json()["total_documents"] == 1
+
+    # 仅保留其他文件，测试库同名文件不受影响。
+    remaining = (await client.get("/knowledge/sources")).json()["sources"]
+    assert [item["metadata"]["filename"] for item in remaining] == ["keep.md"]
+    assert (await client.get("/knowledge/sources?knowledge_base=test")).json()[
+        "total_documents"
+    ] == 2

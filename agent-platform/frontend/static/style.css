@@ -290,3 +290,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .conv-action-btn.danger:hover { background: #a82b2b; }
 .conversation-edit-input { flex: 1; min-width: 0; padding: .3rem .45rem; font-size: .82rem; border-radius: 6px; }
 .conversation-confirm-label { flex: 1; min-width: 0; font-size: .8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: .25rem; }
+.doc-group-badge { font-size: .76rem; padding: .12rem .45rem; border-radius: 999px; background: #1c3148; color: #a9cdf8; border: 1px solid #35577c; }
+.doc-group-parts { margin-top: .65rem; padding-top: .5rem; border-top: 1px dashed #333; }
+.doc-group-parts summary { cursor: pointer; font-size: .84rem; color: #9cb8d8; user-select: none; margin-bottom: .35rem; }
+.doc-group-parts .doc-item { margin-left: .5rem; padding: .6rem .75rem; background: #14181e; border-radius: 6px; margin-top: .4rem; border-bottom: none; }

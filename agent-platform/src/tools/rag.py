@@ -259,18 +259,14 @@ class RAGTool(BaseTool):
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
 
-    def delete_source(self, source_id: str):
+    def _delete_where(self, keep_predicate, not_found_error: str):
         try:
             with self._lock:
                 self._load_index()
-                keep = [
-                    index
-                    for index in range(len(self.documents))
-                    if self._source(index)["source_id"] != source_id
-                ]
+                keep = [index for index in range(len(self.documents)) if keep_predicate(index)]
                 deleted = len(self.documents) - len(keep)
                 if deleted == 0:
-                    return {"success": False, "not_found": True, "error": "Source not found"}
+                    return {"success": False, "not_found": True, "error": not_found_error}
                 updated_docs = [self.documents[index] for index in keep]
                 updated_meta = [self.metadata[index] for index in keep]
                 if keep:
@@ -293,6 +289,18 @@ class RAGTool(BaseTool):
                 }
         except Exception as exc:
             return {"success": False, "error": str(exc)}
+
+    def delete_source(self, source_id: str):
+        return self._delete_where(
+            lambda index: self._source(index)["source_id"] != source_id,
+            "Source not found",
+        )
+
+    def delete_by_filename(self, filename: str):
+        return self._delete_where(
+            lambda index: self.metadata[index].get("filename") != filename,
+            "File not found",
+        )
 
     def stats(self):
         with self._lock:

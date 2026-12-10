@@ -58,6 +58,8 @@ func newHandler(target *url.URL, token, username, password string) http.Handler 
 			allowed = []string{http.MethodPost}
 		case "/api/conversations", "/api/knowledge/stats", "/api/knowledge/sources", "/api/modes", "/api/runtime":
 			allowed = []string{http.MethodGet}
+		case "/api/knowledge/files":
+			allowed = []string{http.MethodDelete}
 		default:
 			if rest, ok := strings.CutPrefix(r.URL.Path, "/api/knowledge/sources/"); ok && rest != "" && !strings.Contains(rest, "/") {
 				allowed = []string{http.MethodGet, http.MethodDelete}
