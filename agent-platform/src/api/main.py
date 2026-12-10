@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -14,7 +15,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Uploa
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.agent.context import ContextLimitError, fit_messages
@@ -86,6 +87,18 @@ class ConversationResponse(BaseModel):
     title: str | None
     created_at: str
     updated_at: str
+
+
+class ConversationUpdateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+
+    @field_validator("title")
+    @classmethod
+    def nonempty_title(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("Conversation title must not be blank")
+        return cleaned
 
 
 @asynccontextmanager
@@ -559,14 +572,13 @@ async def list_conversations(
     ]
 
 
-@app.get("/conversations/{conversation_id}/messages")
-async def get_messages(
+async def get_scoped_conversation(
+    session: AsyncSession,
     conversation_id: UUID,
-    knowledge_base: KnowledgeBase = Query(default="daily"),
-    skill_id: str | None = Query(default=None, max_length=64),
-    agent_id: str | None = Query(default=None, max_length=64),
-    session: AsyncSession = Depends(get_session),
-):
+    knowledge_base: KnowledgeBase,
+    skill_id: str | None,
+    agent_id: str | None,
+) -> Conversation:
     validate_mode(skill_id, agent_id)
     conversation = await session.get(Conversation, str(conversation_id))
     if (
@@ -576,6 +588,18 @@ async def get_messages(
         or (conversation.meta or {}).get("agent_id") != agent_id
     ):
         raise HTTPException(404, "Conversation not found")
+    return conversation
+
+
+@app.get("/conversations/{conversation_id}/messages")
+async def get_messages(
+    conversation_id: UUID,
+    knowledge_base: KnowledgeBase = Query(default="daily"),
+    skill_id: str | None = Query(default=None, max_length=64),
+    agent_id: str | None = Query(default=None, max_length=64),
+    session: AsyncSession = Depends(get_session),
+):
+    await get_scoped_conversation(session, conversation_id, knowledge_base, skill_id, agent_id)
     result = await session.execute(
         select(Message)
         .where(Message.conversation_id == str(conversation_id))
@@ -594,6 +618,46 @@ async def get_messages(
         }
         for m in result.scalars()
     ]
+
+
+@app.patch("/conversations/{conversation_id}", response_model=ConversationResponse)
+async def rename_conversation(
+    conversation_id: UUID,
+    request: ConversationUpdateRequest,
+    knowledge_base: KnowledgeBase = Query(default="daily"),
+    skill_id: str | None = Query(default=None, max_length=64),
+    agent_id: str | None = Query(default=None, max_length=64),
+    session: AsyncSession = Depends(get_session),
+):
+    conversation = await get_scoped_conversation(
+        session, conversation_id, knowledge_base, skill_id, agent_id
+    )
+    conversation.title = request.title
+    conversation.updated_at = datetime.now(UTC)
+    await session.commit()
+    return ConversationResponse(
+        id=conversation.id,
+        title=conversation.title,
+        created_at=conversation.created_at.isoformat(),
+        updated_at=conversation.updated_at.isoformat(),
+    )
+
+
+@app.delete("/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: UUID,
+    knowledge_base: KnowledgeBase = Query(default="daily"),
+    skill_id: str | None = Query(default=None, max_length=64),
+    agent_id: str | None = Query(default=None, max_length=64),
+    session: AsyncSession = Depends(get_session),
+):
+    conversation = await get_scoped_conversation(
+        session, conversation_id, knowledge_base, skill_id, agent_id
+    )
+    await session.execute(delete(Message).where(Message.conversation_id == conversation.id))
+    await session.delete(conversation)
+    await session.commit()
+    return {"success": True, "id": conversation.id}
 
 
 @app.get("/health")

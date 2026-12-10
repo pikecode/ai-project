@@ -267,3 +267,50 @@ async def test_chat_returns_and_persists_desensitized_trace_with_retrieval_score
 
     history = (await client.get(f"/conversations/{body['conversation_id']}/messages")).json()
     assert history[1]["trace"]["tools"][0]["hits"][0]["source_id"] == "KB-1234567890abcdef"
+
+
+async def test_rename_and_delete_conversation_respect_scope_and_cascade_messages(client):
+    created = await client.post("/chat", json={"message": "原始标题问题", "knowledge_base": "test"})
+    assert created.status_code == 200
+    cid = created.json()["conversation_id"]
+
+    # 空白标题被拒，跨库或跨模式访问返回 404。
+    assert (
+        await client.patch(f"/conversations/{cid}?knowledge_base=test", json={"title": "   "})
+    ).status_code == 422
+    assert (
+        await client.patch(f"/conversations/{cid}", json={"title": "越权改名"})
+    ).status_code == 404
+    assert (
+        await client.patch(
+            f"/conversations/{cid}?knowledge_base=test&agent_id=quote-review",
+            json={"title": "跨模式改名"},
+        )
+    ).status_code == 404
+
+    renamed = await client.patch(
+        f"/conversations/{cid}?knowledge_base=test", json={"title": "  新会话名称  "}
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "新会话名称"
+    listed = (await client.get("/conversations?knowledge_base=test")).json()
+    assert listed[0]["title"] == "新会话名称"
+
+    # 跨库删除被拒，同库删除同时清除会话和关联消息。
+    assert (await client.delete(f"/conversations/{cid}")).status_code == 404
+    deleted = await client.delete(f"/conversations/{cid}?knowledge_base=test")
+    assert deleted.status_code == 200 and deleted.json()["success"] is True
+    assert (
+        await client.get(f"/conversations/{cid}/messages?knowledge_base=test")
+    ).status_code == 404
+    async with database._async_session_maker() as session:
+        remaining = (
+            (
+                await session.execute(
+                    select(database.Message).where(database.Message.conversation_id == cid)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert remaining == []

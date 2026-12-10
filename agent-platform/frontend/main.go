@@ -61,8 +61,12 @@ func newHandler(target *url.URL, token, username, password string) http.Handler 
 		default:
 			if rest, ok := strings.CutPrefix(r.URL.Path, "/api/knowledge/sources/"); ok && rest != "" && !strings.Contains(rest, "/") {
 				allowed = []string{http.MethodGet, http.MethodDelete}
-			} else if strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.HasSuffix(r.URL.Path, "/messages") {
-				allowed = []string{http.MethodGet}
+			} else if rest, ok := strings.CutPrefix(r.URL.Path, "/api/conversations/"); ok && rest != "" {
+				if id, hasMessages := strings.CutSuffix(rest, "/messages"); hasMessages && id != "" && !strings.Contains(id, "/") {
+					allowed = []string{http.MethodGet}
+				} else if !strings.Contains(rest, "/") {
+					allowed = []string{http.MethodPatch, http.MethodDelete}
+				}
 			}
 		}
 		if len(allowed) == 0 {
