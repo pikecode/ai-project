@@ -733,7 +733,7 @@ async function loadConversation(id) {
     try {
         const messages = await responseJSON(await fetch(modeURL(libraryURL('/api/conversations/' + encodeURIComponent(id) + '/messages'))));
         if (revision !== viewRevision) return;
-        messages.forEach(m => addMessage(m.content, m.role, m.attachment ? '附件：PDF' : '', m.trace || null, m.role === 'assistant'));
+        messages.forEach(m => addMessage(m.content, m.role, m.attachment ? '附件：文档' : '', m.trace || null, m.role === 'assistant'));
         await loadConversations();
     } catch (err) {
         if (revision !== viewRevision) return;
@@ -762,8 +762,8 @@ async function handleFileSelect(event) {
     if (!file) return;
     selectedFileUrl = null;
     const status = document.getElementById('selected-file');
-    if (!file.name.toLowerCase().endsWith('.pdf') || file.size > 50 * 1024 * 1024) {
-        status.textContent = '请选择不超过 50 MiB 的 PDF 文件。';
+    if (!/\.(pdf|docx|xlsx)$/i.test(file.name) || file.size > 50 * 1024 * 1024) {
+        status.textContent = '请选择不超过 50 MiB 的 PDF、Word (.docx) 或 Excel (.xlsx) 文件。';
         event.target.value = '';
         return;
     }
@@ -954,7 +954,7 @@ async function consumeChatEvents(body, attempt) {
             updateMessage(attempt.assistant, event.content);
         }
         if (event.type === 'tool_call') {
-            const labels = {knowledge_search: '检索知识库', web_search: '联网搜索', web_fetch: '阅读网页', read_file: '读取文件', read_skill_resource: '读取 Skill 参考资料', sql_query: '查询数据库', pdf_extract: '提取 PDF', send_email: '发送邮件', write_file: '写入文件', http_request: '请求外部服务'};
+            const labels = {knowledge_search: '检索知识库', web_search: '联网搜索', web_fetch: '阅读网页', read_file: '读取文件', read_skill_resource: '读取 Skill 参考资料', sql_query: '查询数据库', pdf_extract: '提取 PDF', office_extract: '解析 Office 文档', send_email: '发送邮件', write_file: '写入文件', http_request: '请求外部服务'};
             const statusMsg = '正在' + event.tools.map(t => labels[t.tool] || '使用工具').join('、') + '…';
             taskStatus(statusMsg);
             if (attempt.assistant.className.includes('is-thinking')) attempt.assistant.textContent = statusMsg;
@@ -1022,7 +1022,7 @@ async function submitApproval(approvalId, decision, attempt, reason = null) {
 async function send(retry = false) {
     if (isStreaming || isUploading) return;
     const input = document.getElementById('message');
-    const text = input.value.trim() || (selectedFileUrl ? '请提取这份 PDF 的文字。' : '');
+    const text = input.value.trim() || (selectedFileUrl ? '请提取并总结这份附件的核心内容。' : '');
     if (!text) return;
     if (!retry) {
         addMessage(text, 'user');
@@ -1208,8 +1208,8 @@ async function previewKnowledge() {
     const status = document.getElementById('knowledge-file-status');
     invalidateKnowledgePreview();
     if (!file) { status.textContent = '请先选择资料文件。'; return; }
-    if (!/\.(md|markdown|txt|pdf)$/i.test(file.name) || file.size > 50 * 1024 * 1024) {
-        status.textContent = '请选择不超过 50 MiB 的 Markdown、TXT 或 PDF。'; return;
+    if (!/\.(md|markdown|txt|pdf|docx|xlsx)$/i.test(file.name) || file.size > 50 * 1024 * 1024) {
+        status.textContent = '请选择不超过 50 MiB 的 Markdown、TXT、PDF、Word (.docx) 或 Excel (.xlsx)。'; return;
     }
     const revision = knowledgeRevision;
     const form = new FormData();

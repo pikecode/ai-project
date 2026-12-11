@@ -977,3 +977,16 @@ test('workflow stage checkpoint renders plan preview and sends optional user fee
         reason: '重点看中文文档和免费部署',
     });
 });
+
+test('knowledge preview accepts docx and xlsx files alongside markdown and pdf', async () => {
+    const {api, context, document} = setup();
+    document.getElementById('knowledge-file').files = [{name: '报价单.xlsx', size: 1024}];
+    const calls = [];
+    context.fetch = async url => {
+        calls.push(url);
+        return {ok: true, json: async () => previewData()};
+    };
+    await api.previewKnowledge();
+    assert.deepEqual(calls, ['/api/knowledge/preview']);
+    assert.equal(document.getElementById('knowledge-import-btn').disabled, false);
+});
