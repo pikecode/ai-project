@@ -10,6 +10,7 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from src.agent.context import ContextLimitError, fit_messages, input_budget, message_cost
+from src.agent.memory import build_memory_prompt
 from src.agent.skills import (
     build_skill_catalog_prompt,
     get_skill,
@@ -253,6 +254,11 @@ async def plan_node(state, llm, profile="general"):
         if allowed is not None:
             allowed = frozenset(set(allowed) | {"web_search", "web_fetch"})
 
+    memory_block, memories_used = build_memory_prompt()
+    if memory_block:
+        prompt += memory_block
+        extra_prompt_bytes += len(memory_block.encode("utf-8"))
+
     schemas = registry.list_tools()
     if allowed is not None:
         schemas = [schema for schema in schemas if schema["function"]["name"] in allowed]
@@ -356,6 +362,8 @@ async def plan_node(state, llm, profile="general"):
     }
     if disclosure_mode is not None:
         update["skill_disclosure"] = disclosure_mode
+    if memories_used:
+        update["memories_used"] = memories_used
     if is_auto_routed and skill is not None:
         update["auto_routed_skill"] = skill.id
         if state.auto_routed_skill != skill.id:

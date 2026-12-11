@@ -4,6 +4,7 @@ let currentAgent = null;
 let currentModelPreset = 'default';
 let modelPresets = [];
 let pendingDeletePresetId = null;
+let userMemories = [];
 let viewRevision = 0;
 let availableModes = {
     skills: [{
@@ -430,6 +431,110 @@ async function deleteModelPreset(id) {
         if (status) status.textContent = '删除失败：' + err.message;
     }
 }
+
+function renderMemories() {
+    const host = document.getElementById('memory-list');
+    if (!host) return;
+    host.replaceChildren();
+    if (!userMemories.length) {
+        host.textContent = '暂无长期记忆。添加后将跨会话生效，且可随时停用或删除。';
+        return;
+    }
+    for (const item of userMemories) {
+        const row = document.createElement('div');
+        row.className = 'memory-row' + (item.enabled ? '' : ' is-disabled');
+
+        const main = document.createElement('div');
+        main.className = 'memory-main';
+        main.appendChild(buildCapabilityBadge(item.category_label || item.category, item.enabled ? 'accent' : ''));
+        const text = document.createElement('span');
+        text.className = 'memory-text';
+        text.textContent = item.content || '';
+        main.appendChild(text);
+
+        const actions = document.createElement('div');
+        actions.className = 'memory-actions';
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'secondary-btn compact-btn';
+        toggleBtn.textContent = item.enabled ? '停用' : '启用';
+        toggleBtn.onclick = () => toggleMemory(item.id, !item.enabled);
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'secondary-btn compact-btn';
+        delBtn.textContent = '删除';
+        delBtn.onclick = () => removeMemory(item.id);
+        actions.appendChild(toggleBtn);
+        actions.appendChild(delBtn);
+
+        row.appendChild(main);
+        row.appendChild(actions);
+        host.appendChild(row);
+    }
+}
+
+async function loadMemories() {
+    try {
+        const data = await responseJSON(await fetch('/api/memories'));
+        if (!Array.isArray(data.memories)) return;
+        userMemories = data.memories;
+        renderMemories();
+    } catch (err) {
+        renderMemories();
+    }
+}
+
+async function createMemory() {
+    const input = document.getElementById('memory-input');
+    const category = document.getElementById('memory-category');
+    const status = document.getElementById('memory-status');
+    const content = (input ? input.value : '').trim();
+    if (!content) {
+        if (status) status.textContent = '请先输入要记住的偏好或背景内容。';
+        return;
+    }
+    try {
+        const data = await responseJSON(await fetch('/api/memories', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({content, category: category ? category.value : 'preference', enabled: true}),
+        }));
+        userMemories = Array.isArray(data.memories) ? data.memories : userMemories;
+        if (input) input.value = '';
+        renderMemories();
+        if (status) status.textContent = '已保存长期记忆（跨会话立即生效）。';
+    } catch (err) {
+        if (status) status.textContent = '保存记忆失败：' + err.message;
+    }
+}
+
+async function toggleMemory(id, enabled) {
+    const status = document.getElementById('memory-status');
+    try {
+        const data = await responseJSON(await fetch('/api/memories/' + encodeURIComponent(id), {
+            method: 'PATCH',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({enabled}),
+        }));
+        userMemories = Array.isArray(data.memories) ? data.memories : userMemories;
+        renderMemories();
+        if (status) status.textContent = enabled ? '已启用该条记忆。' : '已停用该条记忆（不会注入模型上下文）。';
+    } catch (err) {
+        if (status) status.textContent = '更新失败：' + err.message;
+    }
+}
+
+async function removeMemory(id) {
+    const status = document.getElementById('memory-status');
+    try {
+        const data = await responseJSON(await fetch('/api/memories/' + encodeURIComponent(id), {method: 'DELETE'}));
+        userMemories = Array.isArray(data.memories) ? data.memories : [];
+        renderMemories();
+        if (status) status.textContent = '已删除该条长期记忆。';
+    } catch (err) {
+        if (status) status.textContent = '删除失败：' + err.message;
+    }
+}
 function libraryURL(path, library = currentKnowledgeBase) {
     return library === 'daily' ? path : path + '?knowledge_base=' + library;
 }
@@ -605,6 +710,13 @@ function appendTracePanel(element, trace) {
         const items = trace.verification.checks.map(c => (c.passed ? '[通过] ' : '[未过] ') + (c.detail || c.name));
         verifyLine.textContent = '核验' + rev + '：' + items.join('；');
         body.appendChild(verifyLine);
+    }
+
+    if (trace.memories_used) {
+        const memLine = document.createElement('div');
+        memLine.className = 'trace-row';
+        memLine.textContent = '长期记忆：已载入 ' + trace.memories_used + ' 条个人偏好/背景';
+        body.appendChild(memLine);
     }
 
     if (Array.isArray(trace.approvals) && trace.approvals.length) {
@@ -1305,6 +1417,13 @@ async function loadRuntime() {
     try {
         const data = await responseJSON(await fetch('/api/runtime'));
         document.getElementById('runtime-info').textContent = '本地模型：' + (data.model_label || data.model);
+        const mcpPanel = document.getElementById('mcp-tools-panel');
+        if (mcpPanel) {
+            const tools = Array.isArray(data.mcp_tools) ? data.mcp_tools : [];
+            mcpPanel.textContent = tools.length
+                ? '已挂载只读 MCP 工具（' + tools.length + ' 个）：' + tools.join(' · ')
+                : '当前未挂载外部 MCP 服务（可在 .env.local 配置 MCP_SERVERS 接入只读 stdio 工具）。';
+        }
     } catch (err) {
         document.getElementById('runtime-info').textContent = '无法读取模型信息，请检查后端服务。';
     }
@@ -1354,6 +1473,7 @@ loadConversations();
 loadRuntime();
 loadModes();
 loadModelPresets();
+loadMemories();
 
 function switchTab(tab) {
     document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1367,6 +1487,8 @@ function switchTab(tab) {
     if (tab === 'capabilities') {
         loadModes();
         loadModelPresets();
+        loadMemories();
+        loadRuntime();
     }
 }
 

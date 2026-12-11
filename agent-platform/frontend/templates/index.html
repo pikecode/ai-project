@@ -404,6 +404,33 @@
                         </div>
                         <div id="skill-cards" class="cap-grid"></div>
                     </div>
+
+                    <div class="cap-section">
+                        <div class="cap-section-head">
+                            <h3>可控长期记忆（跨会话生效）</h3>
+                            <span class="help-text">仅用于个性化风格与业务口径，绝不覆盖知识库原文与真实检索证据，可随时停用或删除</span>
+                        </div>
+                        <div class="memory-composer">
+                            <select id="memory-category" aria-label="记忆分类">
+                                <option value="preference">输出偏好</option>
+                                <option value="profile">个人背景</option>
+                                <option value="business">业务口径</option>
+                                <option value="constraint">红线约束</option>
+                            </select>
+                            <input type="text" id="memory-input" maxlength="240" aria-label="长期记忆内容" placeholder="例如：默认输出精简中文结论，报价审阅重点关注修改轮次与阶段付款…">
+                            <button type="button" id="add-memory-btn" class="primary-btn compact-btn" onclick="createMemory()">记住这条</button>
+                        </div>
+                        <div id="memory-status" class="status-note" role="status" aria-live="polite"></div>
+                        <div id="memory-list" class="memory-list"></div>
+                    </div>
+
+                    <div class="cap-section">
+                        <div class="cap-section-head">
+                            <h3>外部只读 MCP 工具</h3>
+                            <span class="help-text">通过 MCP_SERVERS 挂载只读 stdio 工具（仅注册 readOnlyHint=true）</span>
+                        </div>
+                        <div id="mcp-tools-panel" class="cap-stage-flow">正在读取外部 MCP 工具状态…</div>
+                    </div>
                 </div>
             </div>
         </section>
