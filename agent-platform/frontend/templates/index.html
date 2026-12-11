@@ -400,9 +400,66 @@
                     <div class="cap-section">
                         <div class="cap-section-head">
                             <h3>声明式 Skill</h3>
-                            <span class="help-text">支持普通模式触发词自动路由与渐进式按需读取参考文档</span>
+                            <span class="help-text">支持普通模式触发词自动路由、渐进式按需加载与页面化新建自定义 Skill</span>
                         </div>
+                        <div id="custom-skill-status" class="status-note" role="status" aria-live="polite"></div>
                         <div id="skill-cards" class="cap-grid"></div>
+                        <details id="skill-form-details" class="manual-import-details">
+                            <summary>新建或编辑自定义 Skill（保存为标准 SKILL.md + skill.json，立即可用）</summary>
+                            <div class="manual-import-body">
+                                <div class="preset-template-chips">
+                                    <span class="help-text">快速填入模板：</span>
+                                    <button type="button" class="pill-btn" onclick="fillCustomSkillTemplate('weekly')">周报提炼</button>
+                                    <button type="button" class="pill-btn" onclick="fillCustomSkillTemplate('meeting')">会议纪要行动项</button>
+                                    <button type="button" class="pill-btn" onclick="fillCustomSkillTemplate('competitor')">竞品对比卡片</button>
+                                </div>
+                                <div class="preset-form-grid">
+                                    <label>
+                                        <span>Skill 标识（小写英文/数字/-）</span>
+                                        <input type="text" id="custom-skill-id" maxlength="64" placeholder="例如 weekly-report">
+                                    </label>
+                                    <label>
+                                        <span>显示名称</span>
+                                        <input type="text" id="custom-skill-label" maxlength="60" placeholder="例如 周报提炼 Skill">
+                                    </label>
+                                    <label>
+                                        <span>简介说明</span>
+                                        <input type="text" id="custom-skill-description" maxlength="240" placeholder="一句话说明这个 Skill 擅长什么任务">
+                                    </label>
+                                    <label>
+                                        <span>自动路由触发词（逗号分隔，选填）</span>
+                                        <input type="text" id="custom-skill-triggers" maxlength="240" placeholder="例如 周报, 本周总结, 工作复盘">
+                                    </label>
+                                </div>
+                                <label class="skill-field-block">
+                                    <span>体验示例问题（选填）</span>
+                                    <input type="text" id="custom-skill-example" maxlength="300" placeholder="点击“立即试用”时自动填入输入框的示例问题">
+                                </label>
+                                <div class="skill-tools-row" role="group" aria-label="允许使用的工具">
+                                    <span class="help-text">允许工具：</span>
+                                    <label class="skill-tool-check">
+                                        <input type="checkbox" id="custom-skill-tool-knowledge" value="knowledge_search" checked>
+                                        <span>知识库检索</span>
+                                    </label>
+                                    <label class="skill-tool-check">
+                                        <input type="checkbox" id="custom-skill-tool-web-search" value="web_search">
+                                        <span>联网搜索</span>
+                                    </label>
+                                    <label class="skill-tool-check">
+                                        <input type="checkbox" id="custom-skill-tool-web-fetch" value="web_fetch">
+                                        <span>网页正文读取</span>
+                                    </label>
+                                </div>
+                                <label class="skill-field-block">
+                                    <span>核心指令（SKILL.md 正文）</span>
+                                    <textarea id="custom-skill-instructions" class="knowledge-input skill-instructions-input" maxlength="20000" placeholder="# 角色与目标&#10;写清楚输入规范、分析步骤、输出结构与红线要求…"></textarea>
+                                </label>
+                                <div class="knowledge-actions">
+                                    <button type="button" id="save-custom-skill-btn" class="primary-btn compact-btn" onclick="saveCustomSkill()">保存自定义 Skill</button>
+                                    <button type="button" class="secondary-btn compact-btn" onclick="resetCustomSkillForm()">清空表单</button>
+                                </div>
+                            </div>
+                        </details>
                     </div>
 
                     <div class="cap-section">

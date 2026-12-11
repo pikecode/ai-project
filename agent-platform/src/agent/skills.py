@@ -1,13 +1,28 @@
 """声明式 Skill 与多阶段 Agent 模式注册表。"""
 
 import json
+import os
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
+
+from src.config import Config
 
 MODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
 AGENTS_DIR = Path(__file__).resolve().parents[2] / "agents"
+CUSTOM_SKILL_ALLOWED_TOOLS = frozenset(
+    {
+        "knowledge_search",
+        "web_search",
+        "web_fetch",
+        "read_skill_resource",
+        "query_database",
+        "list_files",
+        "read_file",
+    }
+)
 SUPPORTED_PRE_VERIFIERS = frozenset({"quote_arithmetic"})
 SUPPORTED_POST_VERIFIERS = frozenset(
     {
@@ -32,6 +47,7 @@ class SkillSpec:
     directory: Path
     disclosure: str = "eager"
     triggers: tuple[str, ...] = ()
+    source: str = "builtin"
 
     def to_public_dict(self) -> dict:
         return {
@@ -44,6 +60,7 @@ class SkillSpec:
             "disclosure": self.disclosure,
             "triggers": list(self.triggers),
             "files": list(self.files),
+            "source": self.source,
         }
 
 
@@ -143,7 +160,7 @@ def _safe_skill_file(skill_dir: Path, relative_path: str) -> Path:
     return _safe_relative_file(skill_dir, relative_path, kind="Skill")
 
 
-def _load_skill_spec(skill_dir: Path) -> SkillSpec:
+def _load_skill_spec(skill_dir: Path, *, source: str = "builtin") -> SkillSpec:
     skill_id = skill_dir.name
     if not MODE_ID_RE.fullmatch(skill_id):
         raise ValueError(f"非法的 Skill 标识：{skill_id}")
@@ -208,6 +225,7 @@ def _load_skill_spec(skill_dir: Path) -> SkillSpec:
         directory=skill_dir.resolve(),
         disclosure=disclosure,
         triggers=tuple(item.strip() for item in raw_triggers),
+        source=source,
     )
 
 
@@ -340,8 +358,13 @@ def _load_agent_spec(agent_dir: Path) -> AgentSpec:
     )
 
 
-def discover_skills(skills_dir: Path | None = None) -> dict[str, SkillSpec]:
-    root = (skills_dir or SKILLS_DIR).resolve()
+def get_custom_skills_dir(config: Config | None = None) -> Path:
+    """自定义 Skill 存储目录（位于工作区父目录下，与 git 源码内置 skills/ 隔离）。"""
+    cfg = config or Config.from_env()
+    return Path(cfg.workspace_dir).resolve().parent / "custom_skills"
+
+
+def _scan_skills_root(root: Path, *, source: str) -> dict[str, SkillSpec]:
     if not root.is_dir():
         return {}
     discovered: dict[str, SkillSpec] = {}
@@ -350,9 +373,153 @@ def discover_skills(skills_dir: Path | None = None) -> dict[str, SkillSpec]:
             continue
         if not (entry / "SKILL.md").is_file():
             continue
-        spec = _load_skill_spec(entry)
+        spec = _load_skill_spec(entry, source=source)
         discovered[spec.id] = spec
     return discovered
+
+
+def discover_skills(skills_dir: Path | None = None) -> dict[str, SkillSpec]:
+    if skills_dir is not None:
+        return _scan_skills_root(skills_dir.resolve(), source="builtin")
+    discovered = _scan_skills_root(SKILLS_DIR.resolve(), source="builtin")
+    custom_root = get_custom_skills_dir()
+    if custom_root.is_dir():
+        for entry in sorted(custom_root.iterdir()):
+            if not entry.is_dir() or entry.name.startswith("."):
+                continue
+            if not (entry / "SKILL.md").is_file():
+                continue
+            try:
+                spec = _load_skill_spec(entry, source="custom")
+            except (ValueError, RuntimeError, json.JSONDecodeError, OSError):
+                continue
+            if spec.id not in discovered:
+                discovered[spec.id] = spec
+    return discovered
+
+
+def get_skill_detail(skill_id: str, skills_dir: Path | None = None) -> dict:
+    """获取单个 Skill 的元数据与 SKILL.md 正文，供编辑或基于内置模板复制。"""
+    spec = get_skill(skill_id, skills_dir=skills_dir)
+    if spec is None:
+        raise ValueError("未知的 Skill")
+    skill_md = _safe_skill_file(spec.directory, "SKILL.md")
+    if not skill_md.is_file():
+        raise RuntimeError("Skill 文件缺失：SKILL.md")
+    data = spec.to_public_dict()
+    data["instructions"] = skill_md.read_text(encoding="utf-8")
+    return data
+
+
+def save_custom_skill(
+    *,
+    skill_id: str,
+    label: str,
+    description: str,
+    instructions: str,
+    allowed_tools: list[str] | tuple[str, ...] = (),
+    triggers: list[str] | tuple[str, ...] = (),
+    example: str = "",
+    disclosure: str = "eager",
+    config: Config | None = None,
+) -> dict:
+    """创建或更新声明式自定义 Skill（写入独立 custom_skills 目录，不修改内置 skills/）。"""
+    clean_id = (skill_id or "").strip().lower()
+    if not MODE_ID_RE.fullmatch(clean_id):
+        raise ValueError("Skill 标识仅支持小写字母、数字、连字符和下划线（1-64 字符）")
+    if clean_id in _scan_skills_root(SKILLS_DIR.resolve(), source="builtin"):
+        raise ValueError(f"不能覆盖内置 Skill：{clean_id}，请换一个新的标识")
+    if clean_id in discover_agents():
+        raise ValueError(f"Skill 标识与已有 Agent 冲突：{clean_id}")
+
+    clean_label = (label or "").strip()
+    if not clean_label or len(clean_label) > 60:
+        raise ValueError("Skill 名称不能为空且不超过 60 字")
+    clean_desc = (description or "").strip()
+    if not clean_desc or len(clean_desc) > 240:
+        raise ValueError("Skill 简介不能为空且不超过 240 字")
+    clean_instructions = (instructions or "").strip()
+    if not clean_instructions or len(clean_instructions) > 20000:
+        raise ValueError("SKILL.md 核心指令不能为空且不超过 20000 字")
+    clean_example = (example or "").strip()
+    if len(clean_example) > 300:
+        raise ValueError("示例问题不能超过 300 字")
+
+    clean_disclosure = (disclosure or "eager").strip().lower()
+    if clean_disclosure not in SUPPORTED_DISCLOSURES:
+        raise ValueError("disclosure 仅支持 eager 或 progressive")
+
+    clean_tools: list[str] = []
+    for raw_tool in allowed_tools:
+        tool_name = str(raw_tool or "").strip()
+        if not tool_name:
+            continue
+        if tool_name not in CUSTOM_SKILL_ALLOWED_TOOLS:
+            raise ValueError(f"自定义 Skill 不支持配置工具：{tool_name}")
+        if tool_name not in clean_tools:
+            clean_tools.append(tool_name)
+
+    clean_triggers: list[str] = []
+    for raw_trigger in triggers:
+        token = str(raw_trigger or "").strip()
+        if not token:
+            continue
+        if len(token) > 32:
+            raise ValueError(f"触发词过长（最多 32 字）：{token}")
+        if token not in clean_triggers:
+            clean_triggers.append(token)
+    if len(clean_triggers) > 12:
+        raise ValueError("触发词最多配置 12 个")
+
+    custom_root = get_custom_skills_dir(config)
+    custom_root.mkdir(parents=True, exist_ok=True)
+    os.chmod(custom_root, 0o700)
+    target_dir = (custom_root / clean_id).resolve()
+    if not target_dir.is_relative_to(custom_root.resolve()) or target_dir == custom_root.resolve():
+        raise ValueError("非法的自定义 Skill 目录")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(target_dir, 0o700)
+
+    skill_md_path = target_dir / "SKILL.md"
+    skill_md_path.write_text(clean_instructions + "\n", encoding="utf-8")
+    os.chmod(skill_md_path, 0o600)
+
+    manifest = {
+        "label": clean_label,
+        "description": clean_desc,
+        "example": clean_example,
+        "allowed_tools": clean_tools,
+        "disclosure": clean_disclosure,
+        "triggers": clean_triggers,
+        "files": ["SKILL.md"],
+    }
+    manifest_path = target_dir / "skill.json"
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    os.chmod(manifest_path, 0o600)
+
+    spec = _load_skill_spec(target_dir, source="custom")
+    detail = spec.to_public_dict()
+    detail["instructions"] = clean_instructions + "\n"
+    return detail
+
+
+def delete_custom_skill(skill_id: str, config: Config | None = None) -> dict:
+    """删除用户自定义的 Skill（拒绝删除内置 Skill）。"""
+    clean_id = (skill_id or "").strip().lower()
+    if not MODE_ID_RE.fullmatch(clean_id):
+        raise ValueError("非法的 Skill 标识")
+    if clean_id in _scan_skills_root(SKILLS_DIR.resolve(), source="builtin"):
+        raise ValueError("内置 Skill 不可删除")
+    custom_root = get_custom_skills_dir(config).resolve()
+    target_dir = (custom_root / clean_id).resolve()
+    if not target_dir.is_relative_to(custom_root) or target_dir == custom_root:
+        raise ValueError("非法的自定义 Skill 路径")
+    if not target_dir.is_dir():
+        raise ValueError("未找到对应的自定义 Skill")
+    shutil.rmtree(target_dir)
+    return {"deleted": True, "id": clean_id}
 
 
 def discover_agents(agents_dir: Path | None = None) -> dict[str, AgentSpec]:

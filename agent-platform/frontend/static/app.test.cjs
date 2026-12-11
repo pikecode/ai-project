@@ -29,7 +29,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, loadModelPresets, fillPresetTemplate, saveModelPreset, switchModelPreset, deleteModelPreset, loadMemories, createMemory, toggleMemory, removeMemory, switchSkillMode, fillSkillExample, launchStarter, filterConversations, toggleWebSearch, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, fillCustomSkillTemplate, editCustomSkill, forkSkillToCustom, saveCustomSkill, deleteCustomSkill, resetCustomSkillForm, loadModelPresets, fillPresetTemplate, saveModelPreset, switchModelPreset, deleteModelPreset, loadMemories, createMemory, toggleMemory, removeMemory, switchSkillMode, fillSkillExample, launchStarter, filterConversations, toggleWebSearch, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -1089,4 +1089,92 @@ test('user memory UI creates, toggles, deletes memories and renders trace memory
     const bubble = document.getElementById('chat').children[1];
     const details = bubble.children.find(child => child.className === 'trace-panel');
     assert.ok(details.children[1].children.some(row => row.textContent.includes('已载入 2 条个人偏好/背景')));
+});
+
+test('custom skill studio fills template, saves, forks builtin, and deletes with zero innerHTML', async () => {
+    const {api, context, document} = setup();
+    const collectText = node => (node.textContent || '') + (node.children || []).map(collectText).join(' ');
+    const builtinSkill = {
+        id: 'ai-product-due-diligence',
+        type: 'skill',
+        source: 'builtin',
+        label: 'AI 产品立项尽调 Skill',
+        description: '立项尽调',
+        allowed_tools: ['web_search'],
+        triggers: ['立项尽调'],
+        files: ['SKILL.md'],
+        disclosure: 'progressive',
+    };
+    let savedPayload = null;
+    context.fetch = async (url, options = {}) => {
+        if (url === '/api/skills/custom' && options.method === 'POST') {
+            savedPayload = JSON.parse(options.body);
+            const custom = {
+                id: savedPayload.id,
+                type: 'skill',
+                source: 'custom',
+                label: savedPayload.label,
+                description: savedPayload.description,
+                allowed_tools: savedPayload.allowed_tools,
+                triggers: savedPayload.triggers,
+                files: ['SKILL.md'],
+                disclosure: 'eager',
+            };
+            return {
+                ok: true,
+                json: async () => ({
+                    skill: custom,
+                    modes: {skills: [builtinSkill, custom], agents: []},
+                }),
+            };
+        }
+        if (url === '/api/skills/ai-product-due-diligence') {
+            return {
+                ok: true,
+                json: async () => ({
+                    skill: {...builtinSkill, instructions: '# 内置立项尽调指令'},
+                }),
+            };
+        }
+        if (url === '/api/skills/custom/weekly-report' && options.method === 'DELETE') {
+            return {
+                ok: true,
+                json: async () => ({
+                    deleted: true,
+                    id: 'weekly-report',
+                    modes: {skills: [builtinSkill], agents: []},
+                }),
+            };
+        }
+        return {ok: true, json: async () => ({})};
+    };
+
+    api.fillCustomSkillTemplate('weekly');
+    assert.equal(document.getElementById('custom-skill-id').value, 'weekly-report');
+    assert.equal(document.getElementById('custom-skill-tool-knowledge').checked, true);
+
+    await api.saveCustomSkill();
+    assert.equal(savedPayload.id, 'weekly-report');
+    assert.deepEqual(savedPayload.allowed_tools, ['knowledge_search']);
+    assert.ok(savedPayload.triggers.includes('周报'));
+
+    const skillCards = document.getElementById('skill-cards');
+    assert.equal(skillCards.children.length, 2);
+    assert.match(collectText(skillCards.children[1]), /自定义 Skill/);
+    assert.match(collectText(skillCards.children[1]), /周报提炼 Skill/);
+
+    // 下拉模式选择器立即同步新 Skill
+    const modeSelect = document.getElementById('skill-mode');
+    assert.ok(modeSelect.children.some(opt => opt.value === 'skill:weekly-report'));
+
+    // 复制内置 Skill 到编辑器
+    await api.forkSkillToCustom('ai-product-due-diligence');
+    assert.equal(document.getElementById('custom-skill-id').value, 'ai-product-due-diligence-custom');
+    assert.match(document.getElementById('custom-skill-instructions').value, /内置立项尽调指令/);
+
+    // 删除自定义 Skill 并回退当前选中态
+    vm.runInContext('currentSkill = "weekly-report"', context);
+    await api.deleteCustomSkill('weekly-report');
+    assert.equal(vm.runInContext('currentSkill', context), null);
+    assert.equal(skillCards.children.length, 1);
 });

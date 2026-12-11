@@ -37,7 +37,15 @@ from src.agent.model_presets import (
     upsert_model_preset,
 )
 from src.agent.nodes import ReferenceValidationError
-from src.agent.skills import discover_agents, get_agent, get_skill, list_modes
+from src.agent.skills import (
+    delete_custom_skill,
+    discover_agents,
+    get_agent,
+    get_skill,
+    get_skill_detail,
+    list_modes,
+    save_custom_skill,
+)
 from src.agent.state import AgentState
 from src.agent.workflow import create_workflow_agent_graph
 from src.api.knowledge import router as knowledge_router
@@ -137,6 +145,17 @@ class MemoryUpdateRequest(BaseModel):
     content: str | None = Field(default=None, min_length=1, max_length=240)
     category: Literal["profile", "preference", "business", "constraint"] | None = None
     enabled: bool | None = None
+
+
+class CustomSkillRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=60)
+    description: str = Field(min_length=1, max_length=240)
+    instructions: str = Field(min_length=1, max_length=20000)
+    allowed_tools: list[str] = Field(default_factory=list, max_length=10)
+    triggers: list[str] = Field(default_factory=list, max_length=12)
+    example: str = Field(default="", max_length=300)
+    disclosure: Literal["eager", "progressive"] = "eager"
 
 
 class ConversationResponse(BaseModel):
@@ -1101,6 +1120,44 @@ async def reload_modes():
         "skills_count": len(payload["skills"]),
         "agents_count": len(payload["agents"]),
     }
+
+
+@app.get("/skills/{skill_id}")
+async def get_skill_info(skill_id: str):
+    try:
+        detail = get_skill_detail(skill_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"skill": detail}
+
+
+@app.post("/skills/custom")
+async def upsert_custom_skill(request: CustomSkillRequest):
+    try:
+        saved = save_custom_skill(
+            skill_id=request.id,
+            label=request.label,
+            description=request.description,
+            instructions=request.instructions,
+            allowed_tools=request.allowed_tools,
+            triggers=request.triggers,
+            example=request.example,
+            disclosure=request.disclosure,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"skill": saved, "modes": _build_modes_payload()}
+
+
+@app.delete("/skills/custom/{skill_id}")
+async def remove_custom_skill(skill_id: str):
+    try:
+        result = delete_custom_skill(skill_id)
+    except ValueError as exc:
+        message = str(exc)
+        status = 404 if "未找到" in message else 400
+        raise HTTPException(status, message) from exc
+    return {**result, "modes": _build_modes_payload()}
 
 
 @app.get("/models/presets")

@@ -1903,6 +1903,49 @@ pre:focus-visible {
     font-size: 0.84rem;
 }
 
+.skill-field-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-top: 0.7rem;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
+.skill-field-block input {
+    width: 100%;
+    padding: 0.48rem 0.65rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.84rem;
+}
+
+.skill-tools-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    margin-top: 0.7rem;
+}
+
+.skill-tool-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.82rem;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.skill-instructions-input {
+    min-height: 150px;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+}
+
 .memory-composer {
     display: flex;
     align-items: center;
