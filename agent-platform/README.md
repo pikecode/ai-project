@@ -12,7 +12,7 @@ flowchart LR
     API --> Workflow["声明式多阶段 Workflow 引擎<br/>阶段工具 + 人工检查点 + 确定性 Verifier"]
     General --> Tools["工具层<br/>混合检索 / PDF·Word·Excel / 真联网·网页抓取 / 只读 MCP"]
     Workflow --> Tools
-    General --> LLM["本地 Ollama / MODE_LLM_ROUTES 外部兼容模型"]
+    General --> LLM["本地 Ollama / 页面模型预设 / MODE_LLM_ROUTES"]
     Workflow --> LLM
 ```
 
@@ -22,11 +22,13 @@ flowchart LR
 | --- | --- |
 | **声明式多阶段 Agent** | 内置 `quote-review`（报价审阅）、`contract-review`（合同/协议审阅）、`deep-research`（深度调研）；支持按阶段独立配置提示词、工具白名单、人工检查点与模型路由 |
 | **确定性 Verifier 自检** | `quote_arithmetic`（Python `Decimal` 精确验算分项金额）、`required_sections`、`citation_integrity`（`[KB-xxxx]` 校验）、`url_citation_integrity`（拦截编造 URL），不通过自动修正 |
-| **声明式 Skill 系统** | 内置 `ai-product-due-diligence` 与 `project-research`；支持触发词自动路由与 `progressive` 渐进式披露（`read_skill_resource` 按需读参考资料，节省 50%+ 上下文） |
+| **声明式 Skill 与工作台** | 内置 `ai-product-due-diligence` 与 `project-research`；支持触发词自动路由、`progressive` 渐进式披露（节省 50%+ 上下文），以及在「能力目录」直接新建/编辑/复制内置模板的**页面化自定义 Skill**（隔离存储在 `var/custom_skills/`） |
+| **页面级模型切换** | 顶部「模型」选择器与「能力目录」支持一键配置和切换本地默认与 DeepSeek / OpenAI / Kimi / 本地大模型，提供连通测试；密钥仅存 `0600` 权限本地文件且接口绝不回显 |
+| **可控跨会话长期记忆** | 在「能力目录」显式管理个人背景、输出偏好、业务口径与红线约束，支持逐条启停与 UTF-8 字节上限裁剪注入（不覆盖 RAG/工具事实），并在 Trace 中展示命中条数 |
 | **Human-in-the-Loop** | `write_file`/`send_email`/`http_request` 高风险调用前与 Workflow 规划检查点自动暂停，浏览器内联卡片支持核对参数、补充方向或拒绝取消 |
 | **真联网 & 网页阅读** | `web_search` 支持 Tavily / 博查 / Serper / SearXNG，无 Key 默认 Bing RSS + Wikipedia；`web_fetch` 内置严格公网 DNS/重定向防 SSRF 校验；对话输入框提供「联网搜索」开关 |
 | **办公文档与混合 RAG** | 对话附件与知识库导入均支持 **PDF、Word (`.docx`)、Excel (`.xlsx`)、Markdown、TXT**；本地 BM25 + FAISS RRF 混合检索，双库隔离（日常/测试），文件分组与旧版原子替换 |
-| **可观测与热重载** | 折叠 Trace 面板展示模型、耗时、步骤、工具得分、核验状态与审批记录；「能力目录」支持一键热重载 `skills/` 与 `agents/` 无需重启 |
+| **可观测、MCP 与热重载** | 折叠 Trace 面板展示模型、耗时、步骤、工具得分、记忆条数、核验状态与审批记录；「能力目录」展示外部只读 MCP 工具状态并支持一键热重载无需重启 |
 
 ## 环境要求
 
@@ -63,16 +65,17 @@ cd agent-platform
 ./start.sh backup      # 服务停止后对 var/ 持久数据做一致性快照
 ```
 
-- `var/agent.db`：SQLite 会话库；`var/uploads/`：上传附件；`var/knowledge/`：双库索引；`var/logs/`：运行日志；`backups/`：快照备份。
+- `var/agent.db`：SQLite 会话库；`var/uploads/`：上传附件；`var/knowledge/`：双库索引；`var/custom_skills/`：页面化自定义 Skill（权限 `700`/`600`）；`var/model_presets.json` 与 `var/user_memories.json`：模型预设与可控长期记忆（权限 `600`）；`var/logs/`：运行日志；`backups/`：快照备份。
 - `.env.local`（权限 `600`）优先级最高且不入库，仅支持单行 `KEY=VALUE`。
 
 ## 5 分钟新增一个声明式 Skill 或多阶段 Agent
 
 无需修改 Python 后端代码，放好配置文件后点击页面 **「能力目录 → 热重载配置」** 即可生效。
 
-### 1. 新增声明式 Skill（`skills/<skill-id>/`）
+### 1. 新增声明式 Skill（页面创建或 `skills/<skill-id>/`）
 
-在 `skills/my-skill/` 下放入 `SKILL.md` 与 `skill.json`：
+- **零代码方式（推荐）**：打开页面 **「能力目录 → 声明式 Skill → 新建或编辑自定义 Skill」**，可直接选用内置模板（周报提炼、会议纪要、竞品对比）或一键「复制为自定义」已有内置 Skill，保存后立即可用并自动接入触发词路由。
+- **源码目录方式**：在 `skills/my-skill/` 下放入 `SKILL.md` 与 `skill.json`，随后点击「热重载配置」：
 
 ```json
 {
@@ -134,9 +137,9 @@ cd agent-platform
 
 ### 3. 多模型路由、联网引擎与只读 MCP
 
-- **按模式/阶段路由模型**：在 `.env.local` 或环境中配置 `MODE_LLM_ROUTES`（支持 `agent:<id>:<stage_id>` > `agent:<id>` > `skill:<id>` > `profile:<profile>`，推荐通过 `api_key_env` 引用密钥变量，页面与接口绝不泄露密钥）。
+- **页面级模型切换 & 路由**：日常可在「能力目录」添加 OpenAI 兼容模型预设并在对话顶栏一键切换；如需按模式/阶段精细路由，可在 `.env.local` 配置 `MODE_LLM_ROUTES`（支持 `agent:<id>:<stage_id>` > `agent:<id>` > `skill:<id>` > `profile:<profile>`，推荐通过 `api_key_env` 引用密钥变量，页面与接口绝不泄露密钥）。
 - **商业搜索源**：默认 `WEB_SEARCH_PROVIDER=auto` 无 Key 使用 Bing RSS + Wikipedia；配置 `TAVILY_API_KEY`、`BOCHA_API_KEY`、`SERPER_API_KEY` 或 `SEARXNG_BASE_URL` 后自动切换。
-- **只读 MCP**：通过 `MCP_SERVERS` 配置 stdio 服务，仅注册声明 `annotations.readOnlyHint == true` 的工具。
+- **只读 MCP**：通过 `MCP_SERVERS` 配置 stdio 服务，仅注册声明 `annotations.readOnlyHint == true` 的工具，并可在「能力目录」底部面板查看当前挂载状态。
 
 ## 安全与能力边界
 
