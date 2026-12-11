@@ -115,7 +115,12 @@ function renderCapabilities() {
             if (Array.isArray(agent.stages) && agent.stages.length) {
                 const flow = document.createElement('div');
                 flow.className = 'cap-stage-flow';
-                flow.textContent = '阶段：' + agent.stages.map(s => s.label || s.id).join(' → ');
+                flow.textContent = '阶段：' + agent.stages.map(s => {
+                    const tags = [];
+                    if (s.require_confirmation) tags.push('人工确认');
+                    if (Array.isArray(s.allowed_tools) && s.allowed_tools.length) tags.push(s.allowed_tools.join(', '));
+                    return (s.label || s.id) + (tags.length ? ' [' + tags.join(' / ') + ']' : '');
+                }).join(' → ');
                 card.appendChild(flow);
             }
 
@@ -836,20 +841,25 @@ function retryLast() {
 function renderApprovalCard(element, event, attempt) {
     element.className = 'message assistant';
     element.replaceChildren();
+    const items = Array.isArray(event.tools) ? event.tools : [];
+    const isCheckpoint = items.length > 0 && items.every(item => item.tool === 'stage_confirmation');
+
     const card = document.createElement('div');
-    card.className = 'approval-card';
+    card.className = 'approval-card' + (isCheckpoint ? ' is-checkpoint' : '');
 
     const title = document.createElement('div');
     title.className = 'approval-title';
-    title.textContent = '需要人工确认高风险操作';
+    title.textContent = isCheckpoint ? '请确认阶段计划后继续' : '需要人工确认高风险操作';
     card.appendChild(title);
 
     const desc = document.createElement('div');
     desc.className = 'approval-desc';
-    desc.textContent = '助手计划执行以下可能产生外部影响或写入文件的操作，请核对参数后决定是否放行：';
+    desc.textContent = isCheckpoint
+        ? '助手已完成当前规划阶段，请核对下方方案；如有补充要求可填写后确认继续：'
+        : '助手计划执行以下可能产生外部影响或写入文件的操作，请核对参数后决定是否放行：';
     card.appendChild(desc);
 
-    for (const item of event.tools || []) {
+    for (const item of items) {
         const box = document.createElement('div');
         box.className = 'approval-tool';
         const head = document.createElement('div');
@@ -863,11 +873,29 @@ function renderApprovalCard(element, event, attempt) {
         head.appendChild(name);
         box.appendChild(head);
 
-        const pre = document.createElement('pre');
-        pre.className = 'approval-params';
-        pre.textContent = JSON.stringify(item.parameters || {}, null, 2);
-        box.appendChild(pre);
+        if (isCheckpoint && item.parameters && typeof item.parameters['阶段产出预览'] === 'string') {
+            const preview = document.createElement('div');
+            preview.className = 'checkpoint-preview';
+            renderCitations(preview, item.parameters['阶段产出预览']);
+            box.appendChild(preview);
+        } else {
+            const pre = document.createElement('pre');
+            pre.className = 'approval-params';
+            pre.textContent = JSON.stringify(item.parameters || {}, null, 2);
+            box.appendChild(pre);
+        }
         card.appendChild(box);
+    }
+
+    let feedbackInput = null;
+    if (isCheckpoint) {
+        feedbackInput = document.createElement('input');
+        feedbackInput.type = 'text';
+        feedbackInput.className = 'approval-feedback';
+        feedbackInput.maxLength = 200;
+        feedbackInput.placeholder = '补充重点、排除范围或调整方向（可选）…';
+        feedbackInput.setAttribute('aria-label', '补充说明');
+        card.appendChild(feedbackInput);
     }
 
     const actions = document.createElement('div');
@@ -875,21 +903,23 @@ function renderApprovalCard(element, event, attempt) {
     const approveBtn = document.createElement('button');
     approveBtn.type = 'button';
     approveBtn.className = 'primary-btn compact-btn';
-    approveBtn.textContent = '批准并继续';
+    approveBtn.textContent = isCheckpoint ? '确认并继续' : '批准并继续';
     const rejectBtn = document.createElement('button');
     rejectBtn.type = 'button';
     rejectBtn.className = 'secondary-btn compact-btn';
-    rejectBtn.textContent = '拒绝执行';
+    rejectBtn.textContent = isCheckpoint ? '取消任务' : '拒绝执行';
 
     approveBtn.onclick = () => {
         approveBtn.disabled = true;
         rejectBtn.disabled = true;
-        return submitApproval(event.approval_id, 'approved', attempt);
+        const reason = feedbackInput ? feedbackInput.value.trim() : '';
+        return submitApproval(event.approval_id, 'approved', attempt, reason || null);
     };
     rejectBtn.onclick = () => {
         approveBtn.disabled = true;
         rejectBtn.disabled = true;
-        return submitApproval(event.approval_id, 'rejected', attempt);
+        const reason = feedbackInput ? feedbackInput.value.trim() : '';
+        return submitApproval(event.approval_id, 'rejected', attempt, reason || null);
     };
 
     actions.appendChild(approveBtn);
@@ -949,7 +979,7 @@ async function consumeChatEvents(body, attempt) {
     return {completed, pausedForApproval};
 }
 
-async function submitApproval(approvalId, decision, attempt) {
+async function submitApproval(approvalId, decision, attempt, reason = null) {
     if (isStreaming || isUploading) return;
     isStreaming = true;
     activeController = new AbortController();
@@ -957,16 +987,17 @@ async function submitApproval(approvalId, decision, attempt) {
     document.getElementById('uploadBtn').disabled = true;
     document.getElementById('cancel').hidden = false;
     document.getElementById('retry').hidden = true;
-    const statusText = decision === 'approved' ? '已批准，正在执行操作…' : '已拒绝，等待助手回应…';
+    const statusText = decision === 'approved' ? '已确认，正在继续执行…' : '已取消，等待助手回应…';
     attempt.assistant.className = 'message assistant is-thinking';
     attempt.assistant.textContent = statusText;
     taskStatus(statusText);
     try {
+        const body = reason ? {approval_id: approvalId, decision, reason} : {approval_id: approvalId, decision};
         const response = await fetch('/api/chat/approve/stream', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             signal: activeController.signal,
-            body: JSON.stringify({approval_id: approvalId, decision}),
+            body: JSON.stringify(body),
         });
         if (!response.ok) await responseJSON(response);
         const outcome = await consumeChatEvents(response.body, attempt);

@@ -34,5 +34,7 @@ class AgentState(BaseModel):
     approval_decision: str | None = None
     approval_reason: str | None = None
     pending_approval_calls: list[dict] = Field(default_factory=list)
+    resume_stage: str | None = None
+    checkpoint_feedback: str | None = None
     final_answer: str | None = Field(default=None, description="Final answer to user")
     should_continue: bool = Field(default=True, description="Whether to continue execution")

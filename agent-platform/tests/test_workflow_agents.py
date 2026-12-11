@@ -251,3 +251,176 @@ async def test_modes_reload_endpoint_refreshes_agents_and_exposes_stage_models(c
     contract = next(item for item in data["agents"] if item["id"] == "contract-review")
     assert contract["stage_models"] == {"extract": "fast-local", "review": "strong-cloud"}
     assert "files" in data["skills"][0]
+
+
+def test_url_citation_integrity_verifier_catches_fabricated_and_missing_urls():
+    tool_results = [
+        {
+            "tool": "web_search",
+            "success": True,
+            "result": {"results": [{"title": "LangGraph", "url": "https://example.com/langgraph"}]},
+        }
+    ]
+    bad_fake = run_post_verifiers(
+        ("url_citation_integrity",),
+        answer="参考 https://fabricated.invalid/doc",
+        tool_results=tool_results,
+    )
+    assert bad_fake["passed"] is False
+    assert "fabricated.invalid" in bad_fake["issues"][0]
+
+    bad_missing = run_post_verifiers(
+        ("url_citation_integrity",),
+        answer="这份报告没有贴出任何链接。",
+        tool_results=tool_results,
+    )
+    assert bad_missing["passed"] is False
+
+    good = run_post_verifiers(
+        ("url_citation_integrity",),
+        answer="详见官方说明：https://example.com/langgraph。",
+        tool_results=tool_results,
+    )
+    assert good["passed"] is True
+
+
+async def test_deep_research_checkpoint_tool_stage_and_url_self_correction(client, monkeypatch):
+    from src.tools.base import BaseTool, registry
+
+    class SpyWebSearch(BaseTool):
+        name = "web_search"
+        description = "search"
+        parameters = {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        }
+
+        def __init__(self):
+            self.queries = []
+
+        async def execute(self, query):
+            self.queries.append(query)
+            return {
+                "success": True,
+                "provider": "mock",
+                "results": [
+                    {
+                        "title": "LangGraph Docs",
+                        "url": "https://example.com/langgraph",
+                        "snippet": "Stateful agent workflows",
+                    }
+                ],
+            }
+
+    class ToolAwareLLM:
+        def __init__(self, replies):
+            self.replies = iter(replies)
+            self.prompts = []
+            self.schemas = None
+
+        def bind_tools(self, schemas):
+            self.schemas = schemas
+            return self
+
+        async def ainvoke(self, messages):
+            self.prompts.append(messages[0].content)
+            return next(self.replies)
+
+    spy_search = SpyWebSearch()
+    monkeypatch.setattr(registry, "_tools", {"web_search": spy_search})
+
+    llm = ToolAwareLLM(
+        [
+            # Stage 1: plan
+            AIMessage(content="1. 对比定位与部署门槛\n2. 检索关键词：LangGraph Agent 框架"),
+            # Stage 2: gather (round 1 tool call -> round 2 evidence summary)
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call-dr-1",
+                        "name": "web_search",
+                        "args": {"query": "LangGraph 开源框架"},
+                    }
+                ],
+            ),
+            AIMessage(
+                content="证据：LangGraph 支持有状态多阶段图，来源 https://example.com/langgraph"
+            ),
+            # Stage 3: synthesize (初版故意编造链接，触发 url_citation_integrity 自动修正)
+            AIMessage(
+                content=(
+                    "### 核心结论\n结论。\n### 关键发现\n见 https://fake.example.org/madeup\n"
+                    "### 风险与局限\n局限。\n### 建议与来源清单\n建议。"
+                )
+            ),
+            # Revise: 修正为真实链接
+            AIMessage(
+                content=(
+                    "### 核心结论\n推荐 LangGraph。\n"
+                    "### 关键发现\n支持有状态工作流，来源 https://example.com/langgraph\n"
+                    "### 风险与局限\n需要工程能力。\n"
+                    "### 建议与来源清单\n- https://example.com/langgraph"
+                )
+            ),
+        ]
+    )
+
+    spec = skills_module.get_agent("deep-research")
+    compiled = create_workflow_agent_graph(spec, llm_factory=lambda *args, **kwargs: llm)
+    monkeypatch.setitem(main.agent_graphs, "deep-research", compiled)
+
+    first = await client.post(
+        "/chat/stream",
+        json={"message": "深度调研本地开源 Agent 框架", "agent_id": "deep-research"},
+    )
+    assert first.status_code == 200
+    events1 = [
+        json.loads(line[6:]) for line in first.text.splitlines() if line.startswith("data: ")
+    ]
+    cp = next(e for e in events1 if e["type"] == "approval_required")
+    assert cp["tools"][0]["tool"] == "stage_confirmation"
+    assert "LangGraph" in cp["tools"][0]["parameters"]["阶段产出预览"]
+    assert spy_search.queries == []
+
+    resumed = await client.post(
+        "/chat/approve/stream",
+        json={
+            "approval_id": cp["approval_id"],
+            "decision": "approved",
+            "reason": "重点关注开源免费方案",
+        },
+    )
+    assert resumed.status_code == 200
+    events2 = [
+        json.loads(line[6:]) for line in resumed.text.splitlines() if line.startswith("data: ")
+    ]
+    done = next(e for e in events2 if e["type"] == "done")
+    assert spy_search.queries == ["LangGraph 开源框架"]
+    assert any("重点关注开源免费方案" in p for p in llm.prompts)
+    assert done["trace"]["verification"]["passed"] is True
+    assert done["trace"]["verification"]["revisions"] == 1
+    assert "https://example.com/langgraph" in done["response"]
+    assert "fake.example.org" not in done["response"]
+
+
+async def test_deep_research_checkpoint_reject_cancels_cleanly(client, monkeypatch):
+    llm = SequencedLLM([AIMessage(content="1. 调研提纲草稿")])
+    spec = skills_module.get_agent("deep-research")
+    compiled = create_workflow_agent_graph(spec, llm_factory=lambda *args, **kwargs: llm)
+    monkeypatch.setitem(main.agent_graphs, "deep-research", compiled)
+
+    first = await client.post(
+        "/chat", json={"message": "调研一个方向", "agent_id": "deep-research"}
+    )
+    assert first.status_code == 202
+    cp = first.json()
+
+    cancelled = await client.post(
+        "/chat/approve",
+        json={"approval_id": cp["approval_id"], "decision": "rejected", "reason": "先换个题目"},
+    )
+    assert cancelled.status_code == 200
+    assert "取消" in cancelled.json()["response"]
+    assert "先换个题目" in cancelled.json()["response"]

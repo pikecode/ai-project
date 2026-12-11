@@ -10,7 +10,12 @@ SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
 AGENTS_DIR = Path(__file__).resolve().parents[2] / "agents"
 SUPPORTED_PRE_VERIFIERS = frozenset({"quote_arithmetic"})
 SUPPORTED_POST_VERIFIERS = frozenset(
-    {"required_sections", "quote_arithmetic_reported", "citation_integrity"}
+    {
+        "required_sections",
+        "quote_arithmetic_reported",
+        "citation_integrity",
+        "url_citation_integrity",
+    }
 )
 SUPPORTED_REASONING_EFFORTS = frozenset({"", "none", "low", "medium", "high"})
 SUPPORTED_DISCLOSURES = frozenset({"eager", "progressive"})
@@ -49,6 +54,9 @@ class WorkflowStageSpec:
     prompt_file: str
     save_as: str
     inject_inputs: tuple[str, ...] = ()
+    allowed_tools: tuple[str, ...] = ()
+    max_tool_steps: int = 0
+    require_confirmation: bool = False
     final: bool = False
 
 
@@ -80,7 +88,15 @@ class AgentSpec:
             "description": self.description,
             "example": self.example,
             "allowed_tools": list(self.allowed_tools),
-            "stages": [{"id": stage.id, "label": stage.label} for stage in self.stages],
+            "stages": [
+                {
+                    "id": stage.id,
+                    "label": stage.label,
+                    "allowed_tools": list(stage.allowed_tools),
+                    "require_confirmation": stage.require_confirmation,
+                }
+                for stage in self.stages
+            ],
             "verifiers": list(self.verifiers.pre_final) + list(self.verifiers.post_final),
             "required_sections": list(self.verifiers.required_sections),
             "max_revisions": self.verifiers.max_revisions,
@@ -235,6 +251,24 @@ def _load_agent_spec(agent_dir: Path) -> AgentSpec:
         ):
             raise ValueError(f"Agent 阶段 inject_inputs 字段无效：{agent_id}/{stage_id}")
 
+        raw_stage_tools = item.get("allowed_tools", [])
+        if not isinstance(raw_stage_tools, list) or not all(
+            isinstance(tool, str) and tool.strip() for tool in raw_stage_tools
+        ):
+            raise ValueError(f"Agent 阶段 allowed_tools 字段无效：{agent_id}/{stage_id}")
+        default_tool_steps = 4 if raw_stage_tools else 0
+        max_tool_steps = item.get("max_tool_steps", default_tool_steps)
+        if not isinstance(max_tool_steps, int) or not 0 <= max_tool_steps <= 8:
+            raise ValueError(
+                f"Agent 阶段 max_tool_steps 必须是 0 到 8 的整数：{agent_id}/{stage_id}"
+            )
+        require_confirmation = bool(item.get("require_confirmation", False))
+        is_final = bool(item.get("final", index == len(raw_stages) - 1))
+        if require_confirmation and is_final:
+            raise ValueError(
+                f"Agent 最终阶段不支持设置 require_confirmation：{agent_id}/{stage_id}"
+            )
+
         stages.append(
             WorkflowStageSpec(
                 id=stage_id,
@@ -242,7 +276,10 @@ def _load_agent_spec(agent_dir: Path) -> AgentSpec:
                 prompt_file=prompt_file,
                 save_as=str(item.get("save_as") or stage_id).strip(),
                 inject_inputs=tuple(name.strip() for name in raw_inject),
-                final=bool(item.get("final", index == len(raw_stages) - 1)),
+                allowed_tools=tuple(tool.strip() for tool in raw_stage_tools),
+                max_tool_steps=max_tool_steps,
+                require_confirmation=require_confirmation,
+                final=is_final,
             )
         )
 

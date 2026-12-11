@@ -924,3 +924,56 @@ test('web search toggle sends enable_web_search in chat stream payload', async (
     assert.equal(api.toggleWebSearch(), false);
     assert.equal(document.getElementById('web-search-toggle')['aria-pressed'], 'false');
 });
+
+test('workflow stage checkpoint renders plan preview and sends optional user feedback', async () => {
+    const {api, context, document} = setup();
+    document.getElementById('message').value = '深度调研开源 Agent 框架';
+    let resumeBody = null;
+    context.fetch = async (url, options = {}) => {
+        if (url.startsWith('/api/conversations')) return {ok: true, json: async () => []};
+        if (url === '/api/chat/stream') {
+            return {
+                ok: true,
+                body: stream(
+                    'data: ' + JSON.stringify({
+                        type: 'approval_required',
+                        approval_id: '00000000-0000-0000-0000-000000000099',
+                        conversation_id: 'conv-dr',
+                        knowledge_base: 'daily',
+                        tools: [{
+                            id: 'checkpoint:plan',
+                            tool: 'stage_confirmation',
+                            label: '确认进入下一阶段（联网取证）',
+                            parameters: {'阶段产出预览': '### 调研提纲\n- 对比 LangGraph 与 Dify'},
+                        }],
+                    }) + '\n\n'
+                ),
+            };
+        }
+        if (url === '/api/chat/approve/stream') {
+            resumeBody = JSON.parse(options.body);
+            return {
+                ok: true,
+                body: stream('data: ' + JSON.stringify({type: 'done', conversation_id: 'conv-dr', response: '调研报告完成'}) + '\n\n'),
+            };
+        }
+        return {ok: true, json: async () => ({})};
+    };
+
+    await api.send();
+    const bubble = document.getElementById('chat').children[1];
+    const card = bubble.children.find(child => child.className === 'approval-card is-checkpoint');
+    assert.ok(card);
+    assert.equal(card.children[0].textContent, '请确认阶段计划后继续');
+    const feedback = card.children.find(child => child.className === 'approval-feedback');
+    assert.ok(feedback);
+    feedback.value = '重点看中文文档和免费部署';
+    const actions = card.children.find(child => child.className === 'approval-actions');
+    assert.equal(actions.children[0].textContent, '确认并继续');
+    await actions.children[0].onclick();
+    assert.deepEqual(resumeBody, {
+        approval_id: '00000000-0000-0000-0000-000000000099',
+        decision: 'approved',
+        reason: '重点看中文文档和免费部署',
+    });
+});

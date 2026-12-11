@@ -1,0 +1,40 @@
+{
+  "label": "深度调研 Agent",
+  "description": "工具型多阶段 Agent：先制定调研提纲并经你确认，再自动联网搜索与阅读网页取证，最后撰写带真实来源链接的调研报告并自动核验 URL 真实性。",
+  "example": "请深度调研 2026 年面向中小企业和独立开发者的本地部署 AI Agent 开源框架（如 Dify、LangGraph、Coze、Open WebUI 等），重点对比定位差异、部署门槛与典型适用场景，并给出选型建议。",
+  "allowed_tools": ["web_search", "web_fetch"],
+  "reasoning_effort": "none",
+  "stages": [
+    {
+      "id": "plan",
+      "label": "第一阶段：制定调研提纲与检索计划",
+      "prompt_file": "prompts/plan.md",
+      "save_as": "research_plan",
+      "inject_inputs": [],
+      "require_confirmation": true
+    },
+    {
+      "id": "gather",
+      "label": "第二阶段：联网搜索与网页正文取证",
+      "prompt_file": "prompts/gather.md",
+      "save_as": "research_evidence",
+      "inject_inputs": ["research_plan"],
+      "allowed_tools": ["web_search", "web_fetch"],
+      "max_tool_steps": 4
+    },
+    {
+      "id": "synthesize",
+      "label": "第三阶段：撰写带来源引用的深度调研报告",
+      "prompt_file": "prompts/synthesize.md",
+      "save_as": "final_report",
+      "inject_inputs": ["research_plan", "research_evidence"],
+      "final": true
+    }
+  ],
+  "verifiers": {
+    "pre_final": [],
+    "post_final": ["required_sections", "url_citation_integrity"],
+    "required_sections": ["核心结论", "关键发现", "风险与局限", "建议与来源清单"],
+    "max_revisions": 1
+  }
+}
