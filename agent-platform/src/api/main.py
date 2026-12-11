@@ -638,6 +638,8 @@ async def run_chat(
     except Exception:
         logger.exception("Chat execution failed for conversation %s", conversation_id)
         await session.rollback()
+        if resumed is not None and resumed.state.resume_stage:
+            approval_store.restore(resumed)
         yield {
             "type": "error",
             "content": "任务执行失败或超时，请检查模型和工具服务后重试。",

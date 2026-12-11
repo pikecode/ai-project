@@ -129,5 +129,11 @@ class ApprovalStore:
         self._prune()
         return self._items.pop(approval_id, None)
 
+    def restore(self, entry: PendingApproval) -> None:
+        """在只读检查点恢复遇到瞬时异常时归还待审批状态，避免白跑前置阶段。"""
+        self._prune()
+        entry.expires_at = time.monotonic() + self._ttl_seconds
+        self._items[entry.approval_id] = entry
+
     def clear(self) -> None:
         self._items.clear()

@@ -424,3 +424,72 @@ async def test_deep_research_checkpoint_reject_cancels_cleanly(client, monkeypat
     assert cancelled.status_code == 200
     assert "取消" in cancelled.json()["response"]
     assert "先换个题目" in cancelled.json()["response"]
+
+
+async def test_deep_research_recovers_from_ollama_xml_tool_parse_error(client, monkeypatch):
+    from src.tools.base import BaseTool, registry
+
+    class SpySearch(BaseTool):
+        name = "web_search"
+        description = "search"
+        parameters = {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        }
+
+        async def execute(self, query):
+            return {
+                "success": True,
+                "results": [{"title": "Doc", "url": "https://example.com/ok", "snippet": "ok"}],
+            }
+
+    class FlakyToolLLM:
+        def __init__(self):
+            self.step = 0
+
+        def bind_tools(self, schemas):
+            return self
+
+        async def ainvoke(self, messages):
+            self.step += 1
+            if self.step == 1:
+                return AIMessage(content="1. 调研提纲")
+            if self.step == 2:
+                raise RuntimeError(
+                    "Error code: 500 - {'error': {'message': 'XML syntax error on line 8: element <parameter> closed by </function>'}}"
+                )
+            if self.step == 3:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "retry-ok", "name": "web_search", "args": {"query": "LangGraph"}}
+                    ],
+                )
+            if self.step == 4:
+                return AIMessage(content="已获取证据：https://example.com/ok")
+            return AIMessage(
+                content=(
+                    "### 核心结论\n结论。\n### 关键发现\n见 https://example.com/ok\n"
+                    "### 风险与局限\n局限。\n### 建议与来源清单\n- https://example.com/ok"
+                )
+            )
+
+    monkeypatch.setattr(registry, "_tools", {"web_search": SpySearch()})
+    spec = skills_module.get_agent("deep-research")
+    flaky = FlakyToolLLM()
+    compiled = create_workflow_agent_graph(spec, llm_factory=lambda *args, **kwargs: flaky)
+    monkeypatch.setitem(main.agent_graphs, "deep-research", compiled)
+
+    first = await client.post("/chat", json={"message": "调研框架", "agent_id": "deep-research"})
+    assert first.status_code == 202
+    cp = first.json()
+
+    resumed = await client.post(
+        "/chat/approve",
+        json={"approval_id": cp["approval_id"], "decision": "approved"},
+    )
+    assert resumed.status_code == 200
+    body = resumed.json()
+    assert "https://example.com/ok" in body["response"]
+    assert body["trace"]["verification"]["passed"] is True

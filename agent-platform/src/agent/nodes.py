@@ -189,6 +189,21 @@ WEB_SEARCH_GUIDANCE = (
 )
 
 
+TOOL_PARSE_ERROR_MARKERS = (
+    "xml syntax error",
+    "closed by </function>",
+    "closed by </parameter>",
+    "error parsing tool call",
+    "failed to parse tool call",
+)
+
+
+def is_tool_parse_error(exc: Exception) -> bool:
+    """识别 Ollama 等本地推理服务因小模型工具调用标签畸形返回的解析错误。"""
+    text = str(exc).lower()
+    return any(marker in text for marker in TOOL_PARSE_ERROR_MARKERS)
+
+
 def _latest_human_text(messages) -> str:
     for msg in reversed(messages):
         if getattr(msg, "type", None) == "human" and isinstance(msg.content, str):
@@ -255,7 +270,28 @@ async def plan_node(state, llm, profile="general"):
                 "立即基于以上真实工具结果完成结构化回答；证据不足的部分如实说明。"
             )
     bound_llm = llm.bind_tools(schemas) if schemas else llm
-    response = await bound_llm.ainvoke([SystemMessage(content=prompt), *messages])
+    tool_parse_warning = False
+    try:
+        response = await bound_llm.ainvoke([SystemMessage(content=prompt), *messages])
+    except Exception as exc:
+        if not schemas or not is_tool_parse_error(exc):
+            raise
+        retry_prompt = (
+            prompt
+            + "\n\n【格式提醒】上一轮工具调用格式解析失败，请每次仅调用 1 个工具并严格闭合参数格式；"
+            "若无需工具请直接给出回答。"
+        )
+        try:
+            response = await bound_llm.ainvoke([SystemMessage(content=retry_prompt), *messages])
+        except Exception as retry_exc:
+            if not is_tool_parse_error(retry_exc):
+                raise
+            tool_parse_warning = True
+            fallback_prompt = (
+                prompt + "\n\n【系统提示】本地模型工具调用解析连续失败，本轮已暂停工具调用；"
+                "请基于已有对话与检索结果直接作答，缺失信息如实说明。"
+            )
+            response = await llm.ainvoke([SystemMessage(content=fallback_prompt), *messages])
     if response.response_metadata.get("finish_reason") == "length":
         raise ContextLimitError("模型回复达到输出上限，请缩小问题或调整 OUTPUT_TOKENS。")
     if response.invalid_tool_calls:
@@ -311,7 +347,12 @@ async def plan_node(state, llm, profile="general"):
         "final_answer": None if calls else response.content,
         "current_step": state.current_step + 1,
         "warnings": (["较早的对话已从本次模型上下文中移除，历史记录仍保留。"] if removed else [])
-        + (["引用已按检索结果规范化，请以标识对应的原文为准。"] if references_changed else []),
+        + (["引用已按检索结果规范化，请以标识对应的原文为准。"] if references_changed else [])
+        + (
+            ["本地模型工具调用格式解析异常，本轮已自动降级为直接整理作答。"]
+            if tool_parse_warning
+            else []
+        ),
     }
     if disclosure_mode is not None:
         update["skill_disclosure"] = disclosure_mode
