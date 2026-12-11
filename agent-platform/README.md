@@ -1,11 +1,37 @@
 # Agent Platform
 
-本地 AI 助手：Go 提供页面与 API 代理，FastAPI 提供后端接口并保存会话，LangGraph 使用工具调用执行任务。仓库根目录下的应用代码位于 `agent-platform/`。本地稳定版使用 Qwen3.5 4B 和独立的 Ollama 0.40.6，不覆盖系统 Ollama。
+**本地优先、证据可溯源、能力可声明、执行可控**的轻量级 AI Agent 平台：Go 提供嵌入式页面与安全反向代理，FastAPI 提供后端接口与持久化会话，LangGraph 驱动通用工具调用图与声明式多阶段工作流引擎。本地稳定版默认运行 Qwen3.5 4B 与独立隔离的 Ollama 0.40.6，不覆盖系统已有安装。
+
+## 架构总览
+
+```mermaid
+flowchart LR
+    UI["浏览器工作台<br/>纯 DOM Markdown / 知识库双栏 / 能力目录 / 审批卡片"] --> Go["Go 反向代理 (:8653)<br/>白名单路由 / BasicAuth / CSRF 校验"]
+    Go --> API["FastAPI 后端 (:8000)<br/>SSE 流式 / 审批恢复 / 知识库 / 热重载"]
+    API --> General["通用 ReAct 执行图<br/>自动 Skill 路由 + 渐进式加载 + 高风险审批"]
+    API --> Workflow["声明式多阶段 Workflow 引擎<br/>阶段工具 + 人工检查点 + 确定性 Verifier"]
+    General --> Tools["工具层<br/>混合检索 / PDF·Word·Excel / 真联网·网页抓取 / 只读 MCP"]
+    Workflow --> Tools
+    General --> LLM["本地 Ollama / MODE_LLM_ROUTES 外部兼容模型"]
+    Workflow --> LLM
+```
+
+## 核心能力一览
+
+| 维度 | 能力说明 |
+| --- | --- |
+| **声明式多阶段 Agent** | 内置 `quote-review`（报价审阅）、`contract-review`（合同/协议审阅）、`deep-research`（深度调研）；支持按阶段独立配置提示词、工具白名单、人工检查点与模型路由 |
+| **确定性 Verifier 自检** | `quote_arithmetic`（Python `Decimal` 精确验算分项金额）、`required_sections`、`citation_integrity`（`[KB-xxxx]` 校验）、`url_citation_integrity`（拦截编造 URL），不通过自动修正 |
+| **声明式 Skill 系统** | 内置 `ai-product-due-diligence` 与 `project-research`；支持触发词自动路由与 `progressive` 渐进式披露（`read_skill_resource` 按需读参考资料，节省 50%+ 上下文） |
+| **Human-in-the-Loop** | `write_file`/`send_email`/`http_request` 高风险调用前与 Workflow 规划检查点自动暂停，浏览器内联卡片支持核对参数、补充方向或拒绝取消 |
+| **真联网 & 网页阅读** | `web_search` 支持 Tavily / 博查 / Serper / SearXNG，无 Key 默认 Bing RSS + Wikipedia；`web_fetch` 内置严格公网 DNS/重定向防 SSRF 校验；对话输入框提供「联网搜索」开关 |
+| **办公文档与混合 RAG** | 对话附件与知识库导入均支持 **PDF、Word (`.docx`)、Excel (`.xlsx`)、Markdown、TXT**；本地 BM25 + FAISS RRF 混合检索，双库隔离（日常/测试），文件分组与旧版原子替换 |
+| **可观测与热重载** | 折叠 Trace 面板展示模型、耗时、步骤、工具得分、核验状态与审批记录；「能力目录」支持一键热重载 `skills/` 与 `agents/` 无需重启 |
 
 ## 环境要求
 
-- Python 3.11 或更高版本；本地稳定版安装脚本已在 Apple Silicon macOS 与 Python 3.14 上验收。
-- Go 1.21 或更高版本；仅运行本地稳定版时由管理脚本准备前端。
+- Python 3.11 或更高版本（本地稳定版已在 Apple Silicon macOS 与 Python 3.14 上验收）。
+- Go 1.21 或更高版本；Node.js 20+（运行前端单测）。
 - 首次安装和模型下载需要网络及充足磁盘空间。
 - 配置参考 `.env.example`。不要提交 `.env`、`.env.local`、密钥、数据库、上传资料或运行数据。
 
@@ -19,7 +45,7 @@ cd agent-platform
 ./start.sh status
 ```
 
-页面：`http://127.0.0.1:8653`。首次安装（当前固定包适用于 Apple Silicon macOS，验收使用 Python 3.14）：
+页面：`http://127.0.0.1:8653`。首次安装：
 
 ```bash
 ./start.sh setup       # 校验并安装应用专属 Ollama，创建虚拟环境和本地配置
@@ -29,75 +55,127 @@ cd agent-platform
 ./start.sh start
 ```
 
-安装和模型首次加载需要联网及较多磁盘空间。`setup` 不修改已有 `.env` 或系统安装；本地版专用 `.env.local` 优先级最高，权限为 600，不提交到版本控制。普通环境变量优先于旧 `.env`，但不能覆盖本地专用配置。配置仅支持单行 `KEY=VALUE`，不执行 shell 表达式。
-
-## 日常管理
+常用运维命令：
 
 ```bash
 ./start.sh stop        # 仅停止本脚本创建且身份匹配的进程
 ./start.sh logs        # 查看管理器、API、前端和模型日志末尾
-./start.sh stop
-./start.sh backup      # 服务停止后对持久数据做一致性快照
-./start.sh start
+./start.sh backup      # 服务停止后对 var/ 持久数据做一致性快照
 ```
 
-- `var/agent.db`：正式 SQLite；`var/uploads/`：附件；`var/knowledge/`：知识库。
-- `var/trial/`：业务试用反馈，纳入备份；`var/logs/`：日志；`var/evaluations/`：真实验收结果；`backups/`：备份。
-- `.runtime/`：固定 Ollama、前端二进制、模型锁文件和进程记录。
-- 进程不是开机自启服务；机器重启后需要重新 start。日志当前追加写入，需要维护者定期归档。
+- `var/agent.db`：SQLite 会话库；`var/uploads/`：上传附件；`var/knowledge/`：双库索引；`var/logs/`：运行日志；`backups/`：快照备份。
+- `.env.local`（权限 `600`）优先级最高且不入库，仅支持单行 `KEY=VALUE`。
 
-## 使用与能力边界
+## 5 分钟新增一个声明式 Skill 或多阶段 Agent
 
-页面显示当前模型、任务阶段和附件；可以取消等待，失败后保留输入并重试。重试会复用已保存的最后一条用户消息，避免重复写入；若任务已尝试发送邮件、写文件或 HTTP 请求，则禁止一键重试，需要先确认结果。
+无需修改 Python 后端代码，放好配置文件后点击页面 **「能力目录 → 热重载配置」** 即可生效。
 
-PDF 最多读取 200 页、20 万字符。长文件按片段检索并标注页码；页面会提示未阅读全文，不能将检索结果视为全文总结。扫描 PDF 暂不支持 OCR。上下文预算按 UTF-8 字节上界保守计算，保留输出空间；旧轮次可从模型上下文移除，但数据库历史不删除。当前问题或工具结果超限会明确报错。
+### 1. 新增声明式 Skill（`skills/<skill-id>/`）
 
-工具参数在执行前按 JSON Schema 校验。文件仅访问工作目录，写入不覆盖现有目标；代码执行保持关闭。通用 HTTP 默认关闭，只有显式授权的公网 HTTPS 域名可访问。外部 MCP 客户端默认关闭；通过 `MCP_SERVERS` 显式配置后，仅注册声明 `annotations.readOnlyHint == true` 的只读工具，并复用统一参数校验与权限白名单。
+在 `skills/my-skill/` 下放入 `SKILL.md` 与 `skill.json`：
 
-知识库支持按日常库 / 测试库隔离管理已入库资料（预览导入、列表查看、引用原文核对与两步确认删除），检索采用本地 Okapi BM25 词法与 FAISS 向量 RRF 混合排序，兼顾制度编号精确命中与语义召回。
+```json
+{
+  "label": "我的调研 Skill",
+  "description": "按固定调研清单输出结构化结论。",
+  "example": "帮我调研一个细分工具方向",
+  "disclosure": "progressive",
+  "triggers": ["细分工具调研", "市场评估"],
+  "allowed_tools": ["web_search", "web_fetch"],
+  "files": ["SKILL.md", "references/checklist.md"]
+}
+```
 
-## 目录与开发检查
+### 2. 新增多阶段 Workflow Agent（`agents/<agent-id>/`）
 
-主要代码：`src/agent/` 执行图与预算，`src/api/` 接口，`src/models/` 数据库，`src/tools/` 工具，`frontend/` 页面与 Go 代理，`scripts/` 运行和验收，`tests/` 回归测试。
+在 `agents/my-agent/` 下放入 `agent.json` 与 `prompts/*.md`：
 
-创建开发环境并安装项目与开发依赖：
+```json
+{
+  "label": "我的多阶段 Agent",
+  "description": "先拆解确认，再联网取证并核验输出。",
+  "example": "请分析这份材料",
+  "allowed_tools": ["web_search", "web_fetch"],
+  "reasoning_effort": "none",
+  "stages": [
+    {
+      "id": "plan",
+      "label": "第一阶段：制定计划",
+      "prompt_file": "prompts/plan.md",
+      "save_as": "plan_notes",
+      "require_confirmation": true
+    },
+    {
+      "id": "gather",
+      "label": "第二阶段：联网取证",
+      "prompt_file": "prompts/gather.md",
+      "save_as": "evidence",
+      "inject_inputs": ["plan_notes"],
+      "allowed_tools": ["web_search", "web_fetch"],
+      "max_tool_steps": 4
+    },
+    {
+      "id": "report",
+      "label": "第三阶段：生成报告",
+      "prompt_file": "prompts/report.md",
+      "save_as": "final_report",
+      "inject_inputs": ["plan_notes", "evidence"],
+      "final": true
+    }
+  ],
+  "verifiers": {
+    "pre_final": [],
+    "post_final": ["required_sections", "url_citation_integrity"],
+    "required_sections": ["核心结论", "关键发现", "风险与局限"],
+    "max_revisions": 1
+  }
+}
+```
+
+### 3. 多模型路由、联网引擎与只读 MCP
+
+- **按模式/阶段路由模型**：在 `.env.local` 或环境中配置 `MODE_LLM_ROUTES`（支持 `agent:<id>:<stage_id>` > `agent:<id>` > `skill:<id>` > `profile:<profile>`，推荐通过 `api_key_env` 引用密钥变量，页面与接口绝不泄露密钥）。
+- **商业搜索源**：默认 `WEB_SEARCH_PROVIDER=auto` 无 Key 使用 Bing RSS + Wikipedia；配置 `TAVILY_API_KEY`、`BOCHA_API_KEY`、`SERPER_API_KEY` 或 `SEARXNG_BASE_URL` 后自动切换。
+- **只读 MCP**：通过 `MCP_SERVERS` 配置 stdio 服务，仅注册声明 `annotations.readOnlyHint == true` 的工具。
+
+## 安全与能力边界
+
+- **文档上限**：PDF 最多读取 200 页 / 20 万字符（暂不支持扫描件 OCR）；Word/Excel 纯标准库解析，校验 ZIP 签名并内置 ZIP 炸弹防护（500 条目 / 25 MiB 解压上限）。
+- **上下文与容错**：按 UTF-8 字节上界保守预算；工具结果按剩余预算动态裁剪，预算趋紧自动收起工具收敛作答；本地 Ollama 工具 XML 解析 500 错误自动重试与平滑降级。
+- **权限与防注入**：文件访问限定在 `WORKSPACE_DIR` 且写入不覆盖；代码执行关闭；`web_fetch` 逐跳校验公网 DNS IP 防 SSRF；前端纯 DOM 渲染零 `innerHTML`。
+
+## 开发、测试与量化评测
+
+创建开发环境：
 
 ```bash
+cd agent-platform
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 ```
 
-以下检查命令均从 `agent-platform/` 执行：
+三层回归测试与量化 Eval（均在 `agent-platform/` 下执行）：
 
 ```bash
-.venv/bin/pytest
+.venv/bin/pytest -q
 .venv/bin/ruff check src tests scripts
 .venv/bin/black --check src tests scripts
-(cd frontend && go test -race ./... && go vet ./...)
+(cd frontend && go test -race -count=1 ./... && go vet ./...)
 (cd frontend && node --test static/app.test.cjs)
 .venv/bin/python scripts/evaluate.py --self-check
-.venv/bin/python scripts/evaluate.py
-.venv/bin/python scripts/evaluate.py --agent quote-review
+.venv/bin/python scripts/evaluate.py --eval-skills
 ```
 
-真实验收读取固定任务集，自动启动临时数据库和附件目录，不向正式知识库写测试资料；结果记录答案、工具、事件耗时和模型服务内存。报价审阅 Agent 使用合成场景 `tests/fixtures/quote_review_cases.json` 和逐项检查清单评分；该评分是关键词代理指标，需人工复核语义，后续应以脱敏真实报价替换合成样例。耗时是单轮观测，不代表稳定延迟或跨模型排名。
+端到端模型实测（使用临时数据库，不污染正式知识库）：
 
-参见 [部署、迁移与回退](docs/DEPLOYMENT.md)、[本地稳定版验收](docs/LOCAL_STABLE_ACCEPTANCE.md)。
+```bash
+.venv/bin/python scripts/evaluate.py
+.venv/bin/python scripts/evaluate.py --agent quote-review
+.venv/bin/python scripts/evaluate.py --agent contract-review
+```
 
-## 个人业务试用
+## 文档与学习资料
 
-按 [个人试用清单](docs/PERSONAL_TRIAL.md) 准备脱敏资料和人工标准答案，填写本机 `var/trial/feedback.csv`。15 项目前是待执行模板，不计入已通过的合成验收。备份实际恢复情况见 [恢复演练](docs/RESTORE_DRILL.md)。
-
-内部资料问答助手的启用、资料准备和权限边界见 [使用指南](docs/KNOWLEDGE_AGENT.md)。
-
-资料文件预览导入、版本标记和引用原文核对见[资料导入说明](docs/KNOWLEDGE_IMPORT.md)。页面顶部可切换日常库与测试库；演示资料建议导入测试库，两库的资料、检索引用和会话相互隔离。验收记录见[两库验收](docs/KNOWLEDGE_LIBRARIES_ACCEPTANCE.md)。
-
-## 结对学习教程
-
-从简单Python阅读逐步学习工具调用、Skill任务规范与MCP外部工具接入，见[教程路线](docs/tutorials/README.md)。包含首课练习、个人学习记录和可用于指导其他学习者的课程模板；后续课程随实践补齐。
-
-## Agent Skill、多模型路由与 MCP 扩展
-
-聊天页的“运行模式”从后端 `/modes` 动态加载，当前内置普通助手、“AI 产品立项尽调 Skill”、“项目调研 Skill”和“AI 报价审阅 Agent”。Skill 采用声明式目录注册：在 `skills/<skill-id>/` 下提供 `SKILL.md`（及可选 `skill.json`）即可自动发现并按清单约束可用工具；报价审阅则运行独立两阶段图，先拆解报价，再审阅范围、付款和风险。不同模式的会话分开保存，点击“填入体验问题”即可开始。
-
-默认全部模式共用本地稳定版模型；如需为特定模式指定其他本地或 OpenAI 兼容模型，可在环境中配置 `MODE_LLM_ROUTES`（推荐使用 `api_key_env` 引用密钥变量，详见 `.env.example`）。如需接入外部只读 MCP stdio 工具服务，可在环境中配置 `MCP_SERVERS`。
+- [部署、迁移与回退](docs/DEPLOYMENT.md) · [本地稳定版验收](docs/LOCAL_STABLE_ACCEPTANCE.md) · [恢复演练](docs/RESTORE_DRILL.md)
+- [内部资料问答指南](docs/KNOWLEDGE_AGENT.md) · [资料导入说明](docs/KNOWLEDGE_IMPORT.md) · [两库验收](docs/KNOWLEDGE_LIBRARIES_ACCEPTANCE.md)
+- [个人业务试用清单](docs/PERSONAL_TRIAL.md) · [结对学习 6 课教程路线](docs/tutorials/README.md)

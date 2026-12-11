@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python:
+    name: Python 测试、代码规范与能力基准
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Ruff 与 Black 检查
+        run: |
+          ruff check src tests scripts
+          black --check src tests scripts
+      - name: 运行单元测试
+        run: pytest -q
+      - name: 运行固定自检与 Skill/Agent 量化基准
+        run: |
+          python scripts/evaluate.py --self-check
+          python scripts/evaluate.py --eval-skills
+
+  go:
+    name: Go 代理竞态测试与构建
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-platform/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Go 测试与静态检查
+        run: |
+          go test -race -count=1 ./...
+          go vet ./...
+          go build ./...
+
+  frontend-js:
+    name: 前端交互单测
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-platform/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 运行前端单测
+        run: node --test static/app.test.cjs
