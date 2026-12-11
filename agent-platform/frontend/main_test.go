@@ -249,6 +249,12 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 		{"PATCH", "/api/memories/mem-1", 200},
 		{"DELETE", "/api/memories/mem-1", 200},
 		{"PUT", "/api/memories/mem-1", 405},
+		{"POST", "/api/skills/custom", 200},
+		{"GET", "/api/skills/custom", 405},
+		{"DELETE", "/api/skills/custom/weekly-report", 200},
+		{"POST", "/api/skills/custom/weekly-report", 405},
+		{"GET", "/api/skills/weekly-report", 200},
+		{"DELETE", "/api/skills/weekly-report", 405},
 	} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`)))

@@ -54,7 +54,7 @@ func newHandler(target *url.URL, token, username, password string) http.Handler 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		var allowed []string
 		switch r.URL.Path {
-		case "/api/chat", "/api/chat/stream", "/api/chat/approve", "/api/chat/approve/stream", "/api/chat/upload", "/api/knowledge/add", "/api/knowledge/search", "/api/knowledge/preview", "/api/knowledge/import", "/api/modes/reload":
+		case "/api/chat", "/api/chat/stream", "/api/chat/approve", "/api/chat/approve/stream", "/api/chat/upload", "/api/knowledge/add", "/api/knowledge/search", "/api/knowledge/preview", "/api/knowledge/import", "/api/modes/reload", "/api/skills/custom":
 			allowed = []string{http.MethodPost}
 		case "/api/conversations", "/api/knowledge/stats", "/api/knowledge/sources", "/api/modes", "/api/runtime":
 			allowed = []string{http.MethodGet}
@@ -67,6 +67,10 @@ func newHandler(target *url.URL, token, username, password string) http.Handler 
 				allowed = []string{http.MethodGet, http.MethodDelete}
 			} else if rest, ok := strings.CutPrefix(r.URL.Path, "/api/memories/"); ok && rest != "" && !strings.Contains(rest, "/") {
 				allowed = []string{http.MethodPatch, http.MethodDelete}
+			} else if rest, ok := strings.CutPrefix(r.URL.Path, "/api/skills/custom/"); ok && rest != "" && !strings.Contains(rest, "/") {
+				allowed = []string{http.MethodDelete}
+			} else if rest, ok := strings.CutPrefix(r.URL.Path, "/api/skills/"); ok && rest != "" && !strings.Contains(rest, "/") {
+				allowed = []string{http.MethodGet}
 			} else if rest, ok := strings.CutPrefix(r.URL.Path, "/api/models/presets/"); ok && rest != "" {
 				if id, hasTest := strings.CutSuffix(rest, "/test"); hasTest && id != "" && !strings.Contains(id, "/") {
 					allowed = []string{http.MethodPost}

@@ -166,6 +166,7 @@ function renderCapabilities() {
 
             const metaRow = document.createElement('div');
             metaRow.className = 'cap-badges';
+            metaRow.appendChild(buildCapabilityBadge(skill.source === 'custom' ? '自定义 Skill' : '内置 Skill', skill.source === 'custom' ? 'accent' : ''));
             metaRow.appendChild(buildCapabilityBadge(skill.disclosure === 'progressive' ? '渐进式按需加载' : '全量预加载', skill.disclosure === 'progressive' ? 'accent' : ''));
             if (skill.model) {
                 metaRow.appendChild(buildCapabilityBadge((skill.routed_model ? '路由模型：' : '模型：') + skill.model));
@@ -187,6 +188,28 @@ function renderCapabilities() {
 
             const footer = document.createElement('div');
             footer.className = 'cap-footer';
+            if (skill.source === 'custom') {
+                const editBtn = document.createElement('button');
+                editBtn.type = 'button';
+                editBtn.className = 'secondary-btn compact-btn';
+                editBtn.textContent = '编辑';
+                editBtn.onclick = () => editCustomSkill(skill.id);
+                footer.appendChild(editBtn);
+
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'danger-btn compact-btn';
+                delBtn.textContent = '删除';
+                delBtn.onclick = () => deleteCustomSkill(skill.id);
+                footer.appendChild(delBtn);
+            } else {
+                const forkBtn = document.createElement('button');
+                forkBtn.type = 'button';
+                forkBtn.className = 'secondary-btn compact-btn';
+                forkBtn.textContent = '复制为自定义';
+                forkBtn.onclick = () => forkSkillToCustom(skill.id);
+                footer.appendChild(forkBtn);
+            }
             const tryBtn = document.createElement('button');
             tryBtn.type = 'button';
             tryBtn.className = 'primary-btn compact-btn';
@@ -197,6 +220,196 @@ function renderCapabilities() {
 
             skillHost.appendChild(card);
         }
+    }
+}
+
+function setCustomSkillStatus(text) {
+    const el = document.getElementById('custom-skill-status');
+    if (el) el.textContent = text || '';
+}
+
+function setCustomSkillTools(tools) {
+    const set = new Set(Array.isArray(tools) ? tools : []);
+    const map = [
+        ['custom-skill-tool-knowledge', 'knowledge_search'],
+        ['custom-skill-tool-web-search', 'web_search'],
+        ['custom-skill-tool-web-fetch', 'web_fetch'],
+    ];
+    for (const [elId, toolName] of map) {
+        const box = document.getElementById(elId);
+        if (box) box.checked = set.has(toolName);
+    }
+}
+
+function collectCustomSkillTools() {
+    const tools = [];
+    const map = [
+        ['custom-skill-tool-knowledge', 'knowledge_search'],
+        ['custom-skill-tool-web-search', 'web_search'],
+        ['custom-skill-tool-web-fetch', 'web_fetch'],
+    ];
+    for (const [elId, toolName] of map) {
+        const box = document.getElementById(elId);
+        if (box && box.checked) tools.push(toolName);
+    }
+    return tools;
+}
+
+function resetCustomSkillForm() {
+    for (const id of ['custom-skill-id', 'custom-skill-label', 'custom-skill-description', 'custom-skill-triggers', 'custom-skill-example', 'custom-skill-instructions']) {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+    }
+    setCustomSkillTools(['knowledge_search']);
+    setCustomSkillStatus('');
+}
+
+function fillCustomSkillTemplate(key) {
+    const templates = {
+        weekly: {
+            id: 'weekly-report',
+            label: '周报提炼 Skill',
+            description: '将零散工作记录提炼为结构化周报：成果、进展、风险与下周计划。',
+            triggers: ['周报', '本周总结', '工作复盘'],
+            example: '请把这些零散记录整理成一份给老板看的简洁周报：完成了报价审阅功能、修复了 2 个流式超时问题、下周准备做权限治理。',
+            tools: ['knowledge_search'],
+            instructions: '# 周报提炼 Skill\n\n## 目标\n将用户的零散事件整理成高信息密度的结构化中文周报。\n\n## 输出结构\n1. **本周核心成果**（量化优先，不超过 5 条）\n2. **进行中事项与进度**\n3. **风险与需要协调的支持**\n4. **下周重点计划（TOP 3）**\n\n## 约束\n- 严禁编造未提及的数据或指标；缺失数据请标注“待补充”。',
+        },
+        meeting: {
+            id: 'meeting-notes',
+            label: '会议纪要行动项 Skill',
+            description: '从会议速记中提取决策结论、待办清单（负责人/截止时间）与遗留争议。',
+            triggers: ['会议纪要', '行动项', '会议总结'],
+            example: '请整理这段产品评审会议纪要，并列出清晰的负责人和截止时间表。',
+            tools: ['knowledge_search'],
+            instructions: '# 会议纪要行动项 Skill\n\n## 输出结构\n1. **会议核心结论**（不超过 5 条）\n2. **行动项表格**（事项 | 负责人 | 截止日期 | 验收标准）\n3. **未决问题与下次讨论议题**\n\n## 约束\n- 原文未明确负责人或日期时标注“待确认”，不得臆测。',
+        },
+        competitor: {
+            id: 'competitor-card',
+            label: '竞品对比卡片 Skill',
+            description: '结合联网搜索与网页正文，快速生成竞品定位、核心能力、定价与差异化对比表。',
+            triggers: ['竞品对比', '竞品卡片', '产品对比'],
+            example: '请对比 Notion AI 与飞书知识问答在团队知识沉淀和定价上的核心差异，并标注信息来源。',
+            tools: ['web_search', 'web_fetch'],
+            instructions: '# 竞品对比卡片 Skill\n\n## 执行步骤\n1. 先调用 web_search 检索各产品的最新定位与公开定价。\n2. 如有必要，调用 web_fetch 核验关键官方页面。\n\n## 输出结构\n1. **核心差异对比表**（定位 / 目标客群 / 核心亮点 / 定价 / 短板）\n2. **关键机会与差异化建议**\n3. **参考来源**（仅列实际检索到的 URL）',
+        },
+    };
+    const tpl = templates[key];
+    if (!tpl) return;
+    const setVal = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.value = v;
+    };
+    setVal('custom-skill-id', tpl.id);
+    setVal('custom-skill-label', tpl.label);
+    setVal('custom-skill-description', tpl.description);
+    setVal('custom-skill-triggers', tpl.triggers.join(', '));
+    setVal('custom-skill-example', tpl.example);
+    setVal('custom-skill-instructions', tpl.instructions);
+    setCustomSkillTools(tpl.tools);
+    const details = document.getElementById('skill-form-details');
+    if (details) details.open = true;
+    setCustomSkillStatus('已填入「' + tpl.label + '」模板，可按需修改后保存。');
+}
+
+async function loadSkillIntoEditor(skillId, {fork = false} = {}) {
+    setCustomSkillStatus('正在读取 Skill 配置…');
+    try {
+        const data = await responseJSON(await fetch('/api/skills/' + encodeURIComponent(skillId)));
+        const skill = data.skill;
+        if (!skill) throw new Error('未获取到 Skill 详情');
+        const setVal = (id, v) => {
+            const el = document.getElementById(id);
+            if (el) el.value = v || '';
+        };
+        setVal('custom-skill-id', fork ? skill.id + '-custom' : skill.id);
+        setVal('custom-skill-label', fork ? (skill.label || skill.id) + '（自定义）' : (skill.label || skill.id));
+        setVal('custom-skill-description', skill.description || '');
+        setVal('custom-skill-triggers', Array.isArray(skill.triggers) ? skill.triggers.join(', ') : '');
+        setVal('custom-skill-example', skill.example || '');
+        setVal('custom-skill-instructions', skill.instructions || '');
+        setCustomSkillTools(skill.allowed_tools || []);
+        const details = document.getElementById('skill-form-details');
+        if (details) details.open = true;
+        setCustomSkillStatus(fork ? '已复制内置 Skill「' + skill.label + '」，修改标识与指令后保存即可创建自定义副本。' : '正在编辑自定义 Skill「' + skill.label + '」。');
+    } catch (err) {
+        setCustomSkillStatus('读取 Skill 失败：' + err.message);
+    }
+}
+
+function editCustomSkill(skillId) {
+    return loadSkillIntoEditor(skillId, {fork: false});
+}
+
+function forkSkillToCustom(skillId) {
+    return loadSkillIntoEditor(skillId, {fork: true});
+}
+
+async function saveCustomSkill() {
+    const id = (document.getElementById('custom-skill-id')?.value || '').trim().toLowerCase();
+    const label = (document.getElementById('custom-skill-label')?.value || '').trim();
+    const description = (document.getElementById('custom-skill-description')?.value || '').trim();
+    const triggersRaw = (document.getElementById('custom-skill-triggers')?.value || '').trim();
+    const example = (document.getElementById('custom-skill-example')?.value || '').trim();
+    const instructions = (document.getElementById('custom-skill-instructions')?.value || '').trim();
+    if (!id || !label || !description || !instructions) {
+        setCustomSkillStatus('请完整填写 Skill 标识、名称、简介与核心指令。');
+        return;
+    }
+    const triggers = triggersRaw
+        ? triggersRaw.split(/[,，、;\n]+/).map(s => s.trim()).filter(Boolean)
+        : [];
+    const btn = document.getElementById('save-custom-skill-btn');
+    if (btn) btn.disabled = true;
+    setCustomSkillStatus('正在保存自定义 Skill…');
+    try {
+        const data = await responseJSON(await fetch('/api/skills/custom', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                id,
+                label,
+                description,
+                instructions,
+                allowed_tools: collectCustomSkillTools(),
+                triggers,
+                example,
+            }),
+        }));
+        if (data.modes && Array.isArray(data.modes.skills) && Array.isArray(data.modes.agents)) {
+            availableModes = {skills: data.modes.skills, agents: data.modes.agents};
+            renderModeOptions();
+            renderCapabilities();
+        }
+        setCustomSkillStatus('已保存自定义 Skill：' + (data.skill?.label || id) + '（已在模式栏与能力目录生效）');
+    } catch (err) {
+        setCustomSkillStatus('保存失败：' + err.message);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function deleteCustomSkill(skillId) {
+    setCustomSkillStatus('正在删除自定义 Skill…');
+    try {
+        const data = await responseJSON(await fetch('/api/skills/custom/' + encodeURIComponent(skillId), {
+            method: 'DELETE',
+        }));
+        if (data.modes && Array.isArray(data.modes.skills) && Array.isArray(data.modes.agents)) {
+            availableModes = {skills: data.modes.skills, agents: data.modes.agents};
+            if (currentSkill === skillId) {
+                currentSkill = null;
+                const banner = document.getElementById('skill-banner');
+                if (banner) banner.hidden = true;
+                const desc = document.getElementById('mode-description');
+                if (desc) desc.textContent = '';
+            }
+            renderModeOptions();
+            renderCapabilities();
+        }
+        setCustomSkillStatus('已删除自定义 Skill：' + skillId);
+    } catch (err) {
+        setCustomSkillStatus('删除失败：' + err.message);
     }
 }
 
