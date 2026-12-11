@@ -9,7 +9,7 @@ from jsonschema import validate
 from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
-from src.agent.context import ContextLimitError, fit_messages
+from src.agent.context import ContextLimitError, fit_messages, input_budget, message_cost
 from src.agent.skills import (
     build_skill_catalog_prompt,
     get_skill,
@@ -244,7 +244,18 @@ async def plan_node(state, llm, profile="general"):
     messages, removed = fit_messages(
         state.messages, extra_prompt_bytes=extra_prompt_bytes, tools=schemas
     )
-    response = await llm.bind_tools(schemas).ainvoke([SystemMessage(content=prompt), *messages])
+    # 若本轮已执行过工具且剩余上下文预算趋紧，收起工具强制模型基于已有证据直接作答，防止无限检索撑爆预算。
+    if state.current_step >= 1 and schemas:
+        total_budget = input_budget(extra_prompt_bytes=extra_prompt_bytes, tools=schemas)
+        used_bytes = sum(message_cost(m) for m in messages)
+        if total_budget - used_bytes < 2400 or state.current_step >= state.max_steps - 1:
+            schemas = []
+            prompt += (
+                "\n\n【系统提示】当前已收集足够检索资料，请停止继续调用工具，"
+                "立即基于以上真实工具结果完成结构化回答；证据不足的部分如实说明。"
+            )
+    bound_llm = llm.bind_tools(schemas) if schemas else llm
+    response = await bound_llm.ainvoke([SystemMessage(content=prompt), *messages])
     if response.response_metadata.get("finish_reason") == "length":
         raise ContextLimitError("模型回复达到输出上限，请缩小问题或调整 OUTPUT_TOKENS。")
     if response.invalid_tool_calls:
@@ -311,16 +322,82 @@ async def plan_node(state, llm, profile="general"):
     return update
 
 
+def _current_turn_bytes(messages) -> int:
+    last_human_idx = 0
+    for idx, msg in enumerate(messages):
+        if getattr(msg, "type", None) == "human":
+            last_human_idx = idx
+    return sum(message_cost(m) for m in messages[last_human_idx:])
+
+
+def _fit_tool_json(name: str, payload: dict, max_bytes: int) -> str:
+    content = json.dumps(payload, ensure_ascii=False, default=str)
+    if len(content.encode("utf-8")) <= max_bytes:
+        return content
+    # 对网页/文档类大结果按剩余预算自动裁剪，避免单次工具返回撑爆整轮上下文。
+    if name in {"web_fetch", "read_skill_resource"} and isinstance(payload.get("content"), str):
+        base = {**payload, "content": "", "truncated": True}
+        overhead = len(json.dumps(base, ensure_ascii=False, default=str).encode("utf-8"))
+        avail = max(120, max_bytes - overhead - 32)
+        trimmed = payload["content"].encode("utf-8")[:avail].decode("utf-8", errors="ignore")
+        candidate = json.dumps({**base, "content": trimmed}, ensure_ascii=False, default=str)
+        if len(candidate.encode("utf-8")) <= max_bytes:
+            return candidate
+    if name == "web_search" and isinstance(payload.get("results"), list):
+        kept = []
+        for item in payload["results"]:
+            trial = {**payload, "results": [*kept, item], "truncated": True}
+            if len(json.dumps(trial, ensure_ascii=False, default=str).encode("utf-8")) > max_bytes:
+                break
+            kept.append(item)
+        if kept:
+            return json.dumps(
+                {**payload, "results": kept, "truncated": True},
+                ensure_ascii=False,
+                default=str,
+            )
+    if max_bytes < 260:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "本轮上下文预算已满，请停止调用工具并立即基于已有结果回答。",
+            },
+            ensure_ascii=False,
+        )
+    return json.dumps(
+        {"success": False, "error": "工具结果过大，请减小 limit、top_k 或查询范围。"},
+        ensure_ascii=False,
+    )
+
+
 async def execute_node(state, profile="general"):
     _, allowed = profile_policy(profile)
     skill, is_auto_routed = _resolve_active_skill(state, profile)
+    extra_prompt_bytes = 0
     if skill is not None:
+        use_progressive = is_auto_routed or skill.disclosure == "progressive"
+        skill_ctx = load_skill_context(skill.id, progressive=use_progressive)
+        extra_prompt_bytes = len(skill_ctx.encode("utf-8")) if skill_ctx else 0
         allowed_set = set(skill.allowed_tools)
-        if is_auto_routed or skill.disclosure == "progressive":
+        if use_progressive:
             allowed_set.add("read_skill_resource")
         allowed = frozenset(allowed_set)
     elif state.enable_web_search and allowed is not None:
+        extra_prompt_bytes = len(WEB_SEARCH_GUIDANCE.encode("utf-8"))
         allowed = frozenset(set(allowed) | {"web_search", "web_fetch"})
+    schemas = registry.list_tools()
+    if allowed is not None:
+        schemas = [schema for schema in schemas if schema["function"]["name"] in allowed]
+    try:
+        total_budget = input_budget(extra_prompt_bytes=extra_prompt_bytes, tools=schemas)
+    except ContextLimitError:
+        total_budget = Config.from_env().context_tokens // 2
+    remaining_budget = total_budget - _current_turn_bytes(state.messages) - 1024
+    call_count = max(1, len(state.tool_calls))
+    per_call_budget = min(
+        max(220, remaining_budget // call_count) if remaining_budget > 0 else 220,
+        Config.from_env().context_tokens // max(2, call_count),
+    )
     results, messages = [], []
     rejected = state.approval_decision == "rejected"
     rejection_msg = (
@@ -381,15 +458,7 @@ async def execute_node(state, profile="general"):
         }
         results.append(record)
         payload = {key: value for key, value in result.items() if key != "image_base64"}
-        content = json.dumps(payload, ensure_ascii=False, default=str)
-        # 大结果不能悄悄截断，交回明确错误供模型缩小查询。
-        if len(content.encode("utf-8")) > max(
-            512, Config.from_env().context_tokens // max(2, len(state.tool_calls))
-        ):
-            content = json.dumps(
-                {"success": False, "error": "工具结果过大，请减小 limit、top_k 或查询范围。"},
-                ensure_ascii=False,
-            )
+        content = _fit_tool_json(name, payload, per_call_budget)
         messages.append(ToolMessage(content=content, tool_call_id=call["id"], name=name))
     return {
         "messages": messages,
