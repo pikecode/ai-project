@@ -15,6 +15,7 @@ BUDGET_KEYWORDS = ("预算",)
 NON_ITEM_KEYWORDS = ("预付", "定金", "首付", "尾款", "单价", "每小时", "每天", "每月", "人均")
 MISMATCH_TERMS = ("不一致", "不相符", "有差异", "差额", "超出", "多出", "少于", "对不上")
 CITATION_RE = re.compile(r"\bKB-[a-f0-9]{16}\b")
+URL_RE = re.compile(r"https?://[^\s<>\"'\)\]\u3000-\u303f\uff00-\uffef]+")
 
 
 def _parse_amount(raw_value: str, unit: str) -> Decimal | None:
@@ -154,6 +155,30 @@ def _format_with_commas(raw: str) -> str:
     return f"{int(raw):,}"
 
 
+def _normalize_url(url: str) -> str:
+    return (url or "").strip().rstrip(".,;:!?/）)】》")
+
+
+def _extract_allowed_urls(tool_results: list[dict]) -> set[str]:
+    allowed: set[str] = set()
+    for record in tool_results or []:
+        if not isinstance(record, dict) or not record.get("success"):
+            continue
+        result = record.get("result")
+        if not isinstance(result, dict):
+            continue
+        if result.get("url"):
+            norm = _normalize_url(str(result["url"]))
+            if norm:
+                allowed.add(norm)
+        for item in result.get("results", []):
+            if isinstance(item, dict) and item.get("url"):
+                norm = _normalize_url(str(item["url"]))
+                if norm:
+                    allowed.add(norm)
+    return allowed
+
+
 def _extract_allowed_citations(tool_results: list[dict]) -> set[str]:
     allowed: set[str] = set()
     for record in tool_results or []:
@@ -249,6 +274,52 @@ def run_post_verifiers(
             )
             if not passed:
                 issues.append(f"回答引用了未检索到的来源编号：{', '.join(unknown)}，请删除或替换。")
+
+        elif name == "url_citation_integrity":
+            allowed_urls = _extract_allowed_urls(tool_results or [])
+            cited_urls = {_normalize_url(m) for m in URL_RE.findall(text) if _normalize_url(m)}
+            fabricated = sorted(cited_urls - allowed_urls) if cited_urls else []
+            if fabricated:
+                checks.append(
+                    {
+                        "name": "url_citation_integrity",
+                        "passed": False,
+                        "detail": f"包含未检索到的网页链接：{', '.join(fabricated[:3])}",
+                    }
+                )
+                allowed_hint = (
+                    f"；本次真实检索到的可用链接仅有：{', '.join(sorted(allowed_urls)[:6])}"
+                    if allowed_urls
+                    else "；本次未检索到任何网页链接，请勿输出 URL"
+                )
+                issues.append(
+                    f"回答包含未在联网工具结果中出现的链接：{', '.join(fabricated[:3])}，"
+                    f"请删除这些编造链接{allowed_hint}。"
+                )
+            elif allowed_urls and not cited_urls:
+                checks.append(
+                    {
+                        "name": "url_citation_integrity",
+                        "passed": False,
+                        "detail": "已获取网页证据但报告未附带任何真实来源链接",
+                    }
+                )
+                sample_urls = ", ".join(sorted(allowed_urls)[:3])
+                issues.append(
+                    f"报告未引用已检索到的网页来源链接，请在关键结论或来源清单中附上真实 URL（如 {sample_urls}）。"
+                )
+            else:
+                checks.append(
+                    {
+                        "name": "url_citation_integrity",
+                        "passed": True,
+                        "detail": (
+                            f"已核验 {len(cited_urls)} 条真实网页来源链接"
+                            if cited_urls
+                            else "无网页链接引用（未触发虚假链接）"
+                        ),
+                    }
+                )
 
     return {
         "passed": not issues,

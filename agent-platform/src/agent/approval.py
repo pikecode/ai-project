@@ -13,6 +13,7 @@ TOOL_RISK_LABELS: dict[str, str] = {
     "write_file": "写入本地工作区文件",
     "send_email": "发送外部邮件",
     "http_request": "发起外部 HTTP 请求",
+    "stage_confirmation": "确认阶段计划并继续",
 }
 
 SENSITIVE_PARAM_KEYS = frozenset(
@@ -46,16 +47,19 @@ def sanitize_parameters(value: Any, *, max_str: int = 240) -> Any:
 
 
 def describe_pending_calls(tool_calls: list[dict]) -> list[dict]:
-    """生成前端可直接渲染的高风险工具审批清单。"""
+    """生成前端可直接渲染的高风险工具或阶段检查点审批清单。"""
     items: list[dict] = []
     for call in tool_calls:
         name = str(call.get("tool") or "")
+        max_len = 1600 if name == "stage_confirmation" else 240
         items.append(
             {
                 "id": str(call.get("id") or ""),
                 "tool": name,
-                "label": TOOL_RISK_LABELS.get(name, f"执行高风险工具 {name}"),
-                "parameters": sanitize_parameters(call.get("parameters") or {}),
+                "label": str(
+                    call.get("label") or TOOL_RISK_LABELS.get(name, f"执行高风险工具 {name}")
+                ),
+                "parameters": sanitize_parameters(call.get("parameters") or {}, max_str=max_len),
             }
         )
     return items

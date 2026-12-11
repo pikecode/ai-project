@@ -515,11 +515,14 @@ async def run_chat(
     auto_routed_skill = state.auto_routed_skill
     skill_disclosure = state.skill_disclosure
     live_messages = list(state.messages)
+    live_stage_outputs = dict(state.stage_outputs)
+    live_review_notes = state.review_notes
+    live_resume_stage = state.resume_stage
     paused_calls: list[dict] | None = None
     active_graph = _resolve_active_graph(state.agent_id)
     run_timeout = max(180, Config.from_env().llm_timeout * 2)
     try:
-        if resumed and state.approval_decision == "approved":
+        if resumed and state.approval_decision == "approved" and not state.resume_stage:
             await _set_last_user_side_effects(session, conversation_id, True)
         async with asyncio.timeout(run_timeout):
             async for event in active_graph.astream(
@@ -531,6 +534,12 @@ async def run_chat(
                     steps = data.get("current_step", steps)
                     if data.get("messages"):
                         live_messages.extend(data["messages"])
+                    if isinstance(data.get("stage_outputs"), dict):
+                        live_stage_outputs.update(data["stage_outputs"])
+                    if data.get("review_notes") is not None:
+                        live_review_notes = data["review_notes"]
+                    if "resume_stage" in data:
+                        live_resume_stage = data["resume_stage"]
                     if data.get("verification") is not None:
                         verification = data["verification"]
                     if data.get("auto_routed_skill"):
@@ -565,10 +574,16 @@ async def run_chat(
                 skill_id=state.skill_id,
                 auto_routed_skill=auto_routed_skill,
                 skill_disclosure=skill_disclosure,
+                enable_web_search=state.enable_web_search,
                 agent_id=state.agent_id,
+                review_notes=live_review_notes,
+                stage_outputs=live_stage_outputs,
+                resume_stage=live_resume_stage,
+                checkpoint_feedback=state.checkpoint_feedback,
                 current_step=steps,
                 max_steps=state.max_steps,
                 tool_calls=paused_calls,
+                tool_results=tools,
                 require_approval=state.require_approval,
                 pending_approval_calls=paused_calls,
             )
@@ -661,6 +676,11 @@ def _prepare_approval_resume(request: ApprovalRequest) -> tuple[PendingApproval,
         update={
             "approval_decision": request.decision,
             "approval_reason": reason,
+            "checkpoint_feedback": (
+                reason
+                if pending.state.resume_stage and request.decision == "approved"
+                else pending.state.checkpoint_feedback
+            ),
             "should_continue": True,
             "pending_approval_calls": [],
         }
