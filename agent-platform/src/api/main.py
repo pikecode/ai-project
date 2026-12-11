@@ -28,6 +28,13 @@ from src.agent.approval import (
 from src.agent.context import ContextLimitError, fit_messages
 from src.agent.documents import attachment_context
 from src.agent.graph import create_agent_graph
+from src.agent.model_presets import (
+    delete_model_preset,
+    get_model_preset,
+    list_model_presets,
+    resolve_preset_target,
+    upsert_model_preset,
+)
 from src.agent.nodes import ReferenceValidationError
 from src.agent.skills import discover_agents, get_agent, get_skill, list_modes
 from src.agent.state import AgentState
@@ -83,6 +90,7 @@ class ChatRequest(BaseModel):
     retry: bool = False
     attachment: str | None = Field(default=None, max_length=255)
     enable_web_search: bool = False
+    model_preset_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("message")
     @classmethod
@@ -105,6 +113,17 @@ class ApprovalRequest(BaseModel):
     approval_id: UUID
     decision: Literal["approved", "rejected"]
     reason: str | None = Field(default=None, max_length=200)
+
+
+class ModelPresetRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=32)
+    label: str = Field(min_length=1, max_length=60)
+    base_url: str = Field(min_length=8, max_length=255)
+    model: str = Field(min_length=1, max_length=120)
+    api_key: str = Field(default="", max_length=256)
+    api_key_env: str = Field(default="", max_length=64)
+    output_tokens: int = Field(default=2048, ge=128, le=16384)
+    reasoning_effort: str = Field(default="", max_length=16)
 
 
 class ConversationResponse(BaseModel):
@@ -261,6 +280,11 @@ def _resolve_active_graph(agent_id: str | None):
 async def prepare_chat(request: ChatRequest, session: AsyncSession):
     """校验会话和附件后才写入消息，两个聊天接口共用。"""
     validate_mode(request.skill_id, request.agent_id)
+    if request.model_preset_id and request.model_preset_id != "default":
+        try:
+            get_model_preset(request.model_preset_id)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     if _resolve_active_graph(request.agent_id) is None:
         raise HTTPException(503, "Agent graph is not ready")
     conversation = None
@@ -366,6 +390,11 @@ async def prepare_chat(request: ChatRequest, session: AsyncSession):
             skill_id=request.skill_id,
             agent_id=request.agent_id,
             enable_web_search=request.enable_web_search,
+            model_preset_id=(
+                None
+                if request.model_preset_id in {None, "", "default"}
+                else request.model_preset_id
+            ),
             require_approval=Config.from_env().require_tool_approval,
         ),
         initial_results,
@@ -441,14 +470,23 @@ def build_chat_trace(
     settings = Config.from_env()
     effective_skill = state.skill_id or auto_routed_skill
     try:
-        target = resolve_llm_target(
-            settings,
-            skill_id=effective_skill,
-            agent_id=state.agent_id,
-            profile=settings.agent_profile,
+        preset_resolved = (
+            resolve_preset_target(state.model_preset_id, settings)
+            if state.model_preset_id
+            else None
         )
-        model_name = target.model
-        routed_model = target.routed
+        if preset_resolved is not None:
+            model_name = preset_resolved[0].model
+            routed_model = True
+        else:
+            target = resolve_llm_target(
+                settings,
+                skill_id=effective_skill,
+                agent_id=state.agent_id,
+                profile=settings.agent_profile,
+            )
+            model_name = target.model
+            routed_model = target.routed
     except ValueError:
         model_name = settings.llm_model
         routed_model = False
@@ -588,6 +626,7 @@ async def run_chat(
                 auto_routed_skill=auto_routed_skill,
                 skill_disclosure=skill_disclosure,
                 enable_web_search=state.enable_web_search,
+                model_preset_id=state.model_preset_id,
                 agent_id=state.agent_id,
                 review_notes=live_review_notes,
                 stage_outputs=live_stage_outputs,
@@ -1042,6 +1081,89 @@ async def reload_modes():
         "skills_count": len(payload["skills"]),
         "agents_count": len(payload["agents"]),
     }
+
+
+@app.get("/models/presets")
+async def get_model_presets():
+    return {"presets": list_model_presets()}
+
+
+@app.post("/models/presets")
+async def save_model_preset(request: ModelPresetRequest):
+    try:
+        saved = upsert_model_preset(
+            preset_id=request.id,
+            label=request.label,
+            base_url=request.base_url,
+            model=request.model,
+            api_key=request.api_key,
+            api_key_env=request.api_key_env,
+            output_tokens=request.output_tokens,
+            reasoning_effort=request.reasoning_effort,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"preset": saved, "presets": list_model_presets()}
+
+
+@app.delete("/models/presets/{preset_id}")
+async def remove_model_preset(preset_id: str):
+    try:
+        deleted = delete_model_preset(preset_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not deleted:
+        raise HTTPException(404, "模型预设不存在")
+    return {"deleted": True, "id": preset_id, "presets": list_model_presets()}
+
+
+@app.post("/models/presets/{preset_id}/test")
+async def test_model_preset(preset_id: str):
+    import httpx
+
+    cfg = Config.from_env()
+    try:
+        if preset_id == "default":
+            base_url, model_name, api_key = cfg.llm_base_url, cfg.llm_model, cfg.llm_api_key
+        else:
+            resolved = resolve_preset_target(preset_id, cfg)
+            if resolved is None:
+                raise HTTPException(404, "模型预设不存在")
+            target, _ = resolved
+            base_url, model_name, api_key = target.base_url, target.model, target.api_key
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    started = time.perf_counter()
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as http_client:
+            resp = await http_client.post(
+                base_url.rstrip("/") + "/chat/completions",
+                headers=headers,
+                json={
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "max_tokens": 1,
+                },
+            )
+            if resp.status_code >= 400:
+                return {
+                    "ok": False,
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "detail": f"接口返回 HTTP {resp.status_code}，请检查模型名、地址或 API Key",
+                }
+        return {
+            "ok": True,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "detail": f"连接成功（{model_name}）",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "detail": f"连接失败：{type(exc).__name__}",
+        }
 
 
 @app.get("/runtime")

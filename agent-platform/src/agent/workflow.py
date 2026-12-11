@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 
 from src.agent.context import ContextLimitError, fit_messages
+from src.agent.model_presets import resolve_preset_target
 from src.agent.nodes import create_llm, is_tool_parse_error
 from src.agent.skills import AgentSpec, WorkflowStageSpec, load_agent_prompt
 from src.agent.state import AgentState
@@ -167,20 +168,49 @@ def create_workflow_agent_graph(
 
     stage_llms: dict[str, Any] = {}
     stage_prompts: dict[str, str] = {}
+    preset_llms: dict[tuple[Any, str], Any] = {}
     for stage in spec.stages:
         stage_llms[stage.id] = _build_stage_llm(
             spec, stage.id, base_url=base_url, model=model, llm_factory=llm_factory
         )
         stage_prompts[stage.id] = load_agent_prompt(spec, stage)
 
+    def select_stage_llm(stage_id: str, state: AgentState) -> Any:
+        if state.model_preset_id and state.model_preset_id != "default":
+            resolved = resolve_preset_target(state.model_preset_id, Config.from_env())
+            if resolved is not None:
+                target, effort = resolved
+                effective_effort = effort or (
+                    spec.reasoning_effort if _is_local_ollama(target.base_url) else ""
+                )
+                cache_key = (target, effective_effort)
+                if cache_key not in preset_llms:
+                    try:
+                        preset_llms[cache_key] = llm_factory(
+                            target.base_url,
+                            target.model,
+                            api_key=target.api_key,
+                            output_tokens=target.output_tokens,
+                            reasoning_effort=effective_effort or None,
+                        )
+                    except TypeError:
+                        preset_llms[cache_key] = llm_factory(
+                            target.base_url,
+                            target.model,
+                            api_key=target.api_key,
+                            output_tokens=target.output_tokens,
+                        )
+                return preset_llms[cache_key]
+        return stage_llms[stage_id]
+
     final_stage = spec.stages[-1]
 
     def make_stage_node(stage: WorkflowStageSpec, step_index: int):
-        llm = stage_llms[stage.id]
         base_prompt = stage_prompts[stage.id]
         allowed_tools = frozenset(stage.allowed_tools)
 
         async def run_stage(state: AgentState):
+            llm = select_stage_llm(stage.id, state)
             outputs = dict(state.stage_outputs)
             if state.review_notes and "review_notes" not in outputs:
                 outputs["review_notes"] = state.review_notes
@@ -396,7 +426,7 @@ def create_workflow_agent_graph(
         }
 
     async def revise_node(state: AgentState):
-        llm = stage_llms[final_stage.id]
+        llm = select_stage_llm(final_stage.id, state)
         issues = (state.verification or {}).get("issues") or []
         issue_lines = "\n".join(f"- {issue}" for issue in issues)
         injected = _format_injected_inputs(

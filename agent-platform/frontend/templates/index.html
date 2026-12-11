@@ -94,6 +94,12 @@
                         <option value="agent:quote-review">AI 报价审阅 Agent</option>
                     </select>
                 </div>
+                <div class="control-pill">
+                    <label for="model-preset">模型</label>
+                    <select id="model-preset" onchange="switchModelPreset()">
+                        <option value="default">本地默认</option>
+                    </select>
+                </div>
             </div>
         </header>
 
@@ -331,6 +337,56 @@
                             <span id="capabilities-status" class="status-note" role="status"></span>
                             <button type="button" id="reload-modes-btn" class="secondary-btn compact-btn" onclick="reloadModes()">热重载配置</button>
                         </div>
+                    </div>
+
+                    <div class="cap-section">
+                        <div class="cap-section-head">
+                            <h3>模型与外部强模型配置</h3>
+                            <span class="help-text">隐私资料用本地模型，复杂调研或审阅可一键切到 OpenAI 兼容强模型（密钥仅保存在本机 600 权限文件，绝不回显）</span>
+                        </div>
+                        <div id="model-preset-status" class="status-note" role="status" aria-live="polite"></div>
+                        <div id="model-preset-cards" class="cap-grid"></div>
+                        <details id="preset-form-details" class="manual-import-details">
+                            <summary>添加或更新 OpenAI 兼容模型预设（DeepSeek / OpenAI / Kimi / 本地大模型）</summary>
+                            <div class="manual-import-body">
+                                <div class="preset-template-chips">
+                                    <span class="help-text">快速填入模板：</span>
+                                    <button type="button" class="pill-btn" onclick="fillPresetTemplate('deepseek')">DeepSeek</button>
+                                    <button type="button" class="pill-btn" onclick="fillPresetTemplate('openai')">OpenAI</button>
+                                    <button type="button" class="pill-btn" onclick="fillPresetTemplate('kimi')">Kimi / Moonshot</button>
+                                    <button type="button" class="pill-btn" onclick="fillPresetTemplate('ollama')">本地 Ollama 大模型</button>
+                                </div>
+                                <div class="preset-form-grid">
+                                    <label>
+                                        <span>预设 ID（英文/数字）</span>
+                                        <input type="text" id="preset-id" maxlength="32" placeholder="例如 deepseek-v3">
+                                    </label>
+                                    <label>
+                                        <span>显示名称</span>
+                                        <input type="text" id="preset-label" maxlength="60" placeholder="例如 DeepSeek Chat">
+                                    </label>
+                                    <label>
+                                        <span>接口 Base URL</span>
+                                        <input type="text" id="preset-base-url" maxlength="255" placeholder="https://api.deepseek.com/v1">
+                                    </label>
+                                    <label>
+                                        <span>模型名称（model）</span>
+                                        <input type="text" id="preset-model" maxlength="120" placeholder="deepseek-chat">
+                                    </label>
+                                    <label>
+                                        <span>API Key（本地 Ollama 可留空；更新时不填保留原密钥）</span>
+                                        <input type="password" id="preset-api-key" maxlength="256" autocomplete="off" placeholder="sk-...">
+                                    </label>
+                                    <label>
+                                        <span>最大输出 Token</span>
+                                        <input type="number" id="preset-output-tokens" min="128" max="16384" value="2048">
+                                    </label>
+                                </div>
+                                <div class="knowledge-actions">
+                                    <button type="button" id="save-preset-btn" class="primary-btn compact-btn" onclick="saveModelPreset()">保存模型预设</button>
+                                </div>
+                            </div>
+                        </details>
                     </div>
 
                     <div class="cap-section">

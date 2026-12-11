@@ -1,6 +1,9 @@
 let currentKnowledgeBase = 'daily';
 let currentSkill = null;
 let currentAgent = null;
+let currentModelPreset = 'default';
+let modelPresets = [];
+let pendingDeletePresetId = null;
 let viewRevision = 0;
 let availableModes = {
     skills: [{
@@ -213,6 +216,218 @@ async function reloadModes() {
         if (status) status.textContent = '热重载失败：' + err.message;
     } finally {
         if (btn) btn.disabled = false;
+    }
+}
+
+function renderModelPresetOptions() {
+    const selector = document.getElementById('model-preset');
+    if (!selector) return;
+    selector.replaceChildren();
+    const list = modelPresets.length ? modelPresets : [{id: 'default', label: '本地默认'}];
+    if (!list.some(item => item.id === currentModelPreset)) currentModelPreset = 'default';
+    for (const item of list) {
+        const option = document.createElement('option');
+        option.value = item.id;
+        option.textContent = item.label || item.id;
+        selector.appendChild(option);
+    }
+    selector.value = currentModelPreset;
+}
+
+function switchModelPreset() {
+    const selector = document.getElementById('model-preset');
+    if (!selector) return;
+    currentModelPreset = selector.value || 'default';
+    const found = modelPresets.find(item => item.id === currentModelPreset);
+    taskStatus(found ? '已切换对话模型：' + found.label : '');
+    renderModelPresetCards();
+}
+
+function useModelPreset(id) {
+    currentModelPreset = id || 'default';
+    renderModelPresetOptions();
+    renderModelPresetCards();
+    if (typeof document.querySelectorAll === 'function') switchTab('chat');
+    const found = modelPresets.find(item => item.id === currentModelPreset);
+    taskStatus(found ? '已切换对话模型：' + found.label : '');
+}
+
+function fillPresetTemplate(vendor) {
+    const templates = {
+        deepseek: {id: 'deepseek-chat', label: 'DeepSeek V3', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', output_tokens: 4096},
+        openai: {id: 'gpt-4-1-mini', label: 'OpenAI GPT-4.1 mini', base_url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', output_tokens: 4096},
+        kimi: {id: 'moonshot-k2', label: 'Kimi K2', base_url: 'https://api.moonshot.cn/v1', model: 'kimi-k2-0711-preview', output_tokens: 4096},
+        ollama: {id: 'ollama-14b', label: '本地 Ollama 14B', base_url: 'http://127.0.0.1:11435/v1', model: 'qwen3:14b', output_tokens: 2048},
+    };
+    const tpl = templates[vendor];
+    if (!tpl) return;
+    document.getElementById('preset-id').value = tpl.id;
+    document.getElementById('preset-label').value = tpl.label;
+    document.getElementById('preset-base-url').value = tpl.base_url;
+    document.getElementById('preset-model').value = tpl.model;
+    document.getElementById('preset-output-tokens').value = String(tpl.output_tokens);
+    const keyInput = document.getElementById('preset-api-key');
+    if (keyInput) {
+        keyInput.value = '';
+        if (typeof keyInput.focus === 'function') keyInput.focus();
+    }
+}
+
+function renderModelPresetCards() {
+    const host = document.getElementById('model-preset-cards');
+    if (!host) return;
+    host.replaceChildren();
+    const list = modelPresets.length ? modelPresets : [{id: 'default', label: '本地默认', model: 'agent-platform-local:stable', is_local: true, builtin: true}];
+    for (const preset of list) {
+        const card = document.createElement('div');
+        card.className = 'cap-card' + (preset.id === currentModelPreset ? ' active-preset' : '');
+
+        const head = document.createElement('div');
+        head.className = 'cap-card-head';
+        const title = document.createElement('strong');
+        title.textContent = preset.label || preset.id;
+        head.appendChild(title);
+        head.appendChild(buildCapabilityBadge(preset.id === currentModelPreset ? '当前使用' : preset.id, preset.id === currentModelPreset ? 'accent' : 'mono'));
+        card.appendChild(head);
+
+        const badges = document.createElement('div');
+        badges.className = 'cap-badges';
+        badges.appendChild(buildCapabilityBadge(preset.is_local ? '本地模型' : '外部兼容 API', preset.is_local ? '' : 'accent'));
+        if (preset.model) badges.appendChild(buildCapabilityBadge('model: ' + preset.model, 'mono'));
+        if (preset.output_tokens) badges.appendChild(buildCapabilityBadge('max_tokens ' + preset.output_tokens));
+        if (preset.api_key_masked) badges.appendChild(buildCapabilityBadge('密钥 ' + preset.api_key_masked));
+        card.appendChild(badges);
+
+        if (preset.base_url) {
+            const meta = document.createElement('div');
+            meta.className = 'cap-stage-flow';
+            meta.textContent = '接口地址：' + preset.base_url;
+            card.appendChild(meta);
+        }
+
+        const testStatus = document.createElement('div');
+        testStatus.className = 'status-note';
+        card.appendChild(testStatus);
+
+        const footer = document.createElement('div');
+        footer.className = 'cap-footer preset-card-actions';
+
+        const testBtn = document.createElement('button');
+        testBtn.type = 'button';
+        testBtn.className = 'secondary-btn compact-btn';
+        testBtn.textContent = '测试连通';
+        testBtn.onclick = () => testModelPreset(preset.id, testStatus, testBtn);
+        footer.appendChild(testBtn);
+
+        const useBtn = document.createElement('button');
+        useBtn.type = 'button';
+        useBtn.className = 'primary-btn compact-btn';
+        useBtn.textContent = preset.id === currentModelPreset ? '使用中' : '切换使用';
+        useBtn.disabled = preset.id === currentModelPreset;
+        useBtn.onclick = () => useModelPreset(preset.id);
+        footer.appendChild(useBtn);
+
+        if (!preset.builtin) {
+            if (pendingDeletePresetId === preset.id) {
+                const confirmBtn = document.createElement('button');
+                confirmBtn.type = 'button';
+                confirmBtn.className = 'danger-btn compact-btn';
+                confirmBtn.textContent = '确认删除';
+                confirmBtn.onclick = () => deleteModelPreset(preset.id);
+                const cancelBtn = document.createElement('button');
+                cancelBtn.type = 'button';
+                cancelBtn.className = 'secondary-btn compact-btn';
+                cancelBtn.textContent = '取消';
+                cancelBtn.onclick = () => { pendingDeletePresetId = null; renderModelPresetCards(); };
+                footer.appendChild(confirmBtn);
+                footer.appendChild(cancelBtn);
+            } else {
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'secondary-btn compact-btn';
+                delBtn.textContent = '删除';
+                delBtn.onclick = () => { pendingDeletePresetId = preset.id; renderModelPresetCards(); };
+                footer.appendChild(delBtn);
+            }
+        }
+        card.appendChild(footer);
+        host.appendChild(card);
+    }
+}
+
+async function loadModelPresets() {
+    try {
+        const data = await responseJSON(await fetch('/api/models/presets'));
+        if (!Array.isArray(data.presets)) return;
+        modelPresets = data.presets;
+        renderModelPresetOptions();
+        renderModelPresetCards();
+    } catch (err) {
+        renderModelPresetOptions();
+        renderModelPresetCards();
+    }
+}
+
+async function saveModelPreset() {
+    const status = document.getElementById('model-preset-status');
+    const btn = document.getElementById('save-preset-btn');
+    const id = (document.getElementById('preset-id').value || '').trim().toLowerCase();
+    const label = (document.getElementById('preset-label').value || '').trim();
+    const base_url = (document.getElementById('preset-base-url').value || '').trim();
+    const model = (document.getElementById('preset-model').value || '').trim();
+    const api_key = (document.getElementById('preset-api-key').value || '').trim();
+    const output_tokens = Number(document.getElementById('preset-output-tokens').value || 2048);
+    if (!id || !label || !base_url || !model) {
+        if (status) status.textContent = '请完整填写预设 ID、显示名称、接口地址与模型名称。';
+        return;
+    }
+    if (btn) btn.disabled = true;
+    if (status) status.textContent = '正在保存模型预设…';
+    try {
+        const data = await responseJSON(await fetch('/api/models/presets', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({id, label, base_url, model, api_key, output_tokens}),
+        }));
+        modelPresets = Array.isArray(data.presets) ? data.presets : modelPresets;
+        document.getElementById('preset-api-key').value = '';
+        renderModelPresetOptions();
+        renderModelPresetCards();
+        if (status) status.textContent = '已保存模型预设：' + label + '（可在顶栏“模型”下拉框直接切换）';
+    } catch (err) {
+        if (status) status.textContent = '保存失败：' + err.message;
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function testModelPreset(id, statusEl, button) {
+    if (button) button.disabled = true;
+    if (statusEl) statusEl.textContent = '正在测试连接…';
+    try {
+        const data = await responseJSON(await fetch('/api/models/presets/' + encodeURIComponent(id) + '/test', {method: 'POST'}));
+        if (statusEl) {
+            statusEl.textContent = (data.ok ? '连通正常' : '连通失败') + '（' + (data.latency_ms || 0) + 'ms）：' + (data.detail || '');
+        }
+    } catch (err) {
+        if (statusEl) statusEl.textContent = '测试失败：' + err.message;
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
+async function deleteModelPreset(id) {
+    const status = document.getElementById('model-preset-status');
+    try {
+        const data = await responseJSON(await fetch('/api/models/presets/' + encodeURIComponent(id), {method: 'DELETE'}));
+        pendingDeletePresetId = null;
+        if (currentModelPreset === id) currentModelPreset = 'default';
+        modelPresets = Array.isArray(data.presets) ? data.presets : [];
+        renderModelPresetOptions();
+        renderModelPresetCards();
+        if (status) status.textContent = '已删除模型预设：' + id;
+    } catch (err) {
+        if (status) status.textContent = '删除失败：' + err.message;
     }
 }
 function libraryURL(path, library = currentKnowledgeBase) {
@@ -1048,7 +1263,7 @@ async function send(retry = false) {
         const response = await fetch('/api/chat/stream', {
             method: 'POST', headers: {'Content-Type': 'application/json'}, signal: activeController.signal,
             body: JSON.stringify({knowledge_base: currentKnowledgeBase, skill_id: currentSkill, agent_id: currentAgent, message: text, conversation_id: currentConversationId,
-                attachment: attempt.attachment, enable_web_search: webSearchEnabled && !currentAgent, retry: retry && attempt.accepted})
+                attachment: attempt.attachment, enable_web_search: webSearchEnabled && !currentAgent, model_preset_id: currentModelPreset === 'default' ? null : currentModelPreset, retry: retry && attempt.accepted})
         });
         if (!response.ok) {
             if (response.status === 409) attempt.canRetry = false;
@@ -1138,6 +1353,7 @@ if (dropzone && typeof dropzone.addEventListener === 'function') {
 loadConversations();
 loadRuntime();
 loadModes();
+loadModelPresets();
 
 function switchTab(tab) {
     document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1150,6 +1366,7 @@ function switchTab(tab) {
     }
     if (tab === 'capabilities') {
         loadModes();
+        loadModelPresets();
     }
 }
 
