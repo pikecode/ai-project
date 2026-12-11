@@ -91,6 +91,16 @@ def extract_readable_html(raw_html: str) -> tuple[str, str]:
     return parser.extract()
 
 
+def _truncate_utf8(text: str, max_chars: int, max_bytes: int = 3200) -> tuple[str, bool]:
+    clipped = text[:max_chars]
+    truncated = len(text) > max_chars
+    encoded = clipped.encode("utf-8")
+    if len(encoded) > max_bytes:
+        clipped = encoded[:max_bytes].decode("utf-8", errors="ignore")
+        truncated = True
+    return clipped, truncated
+
+
 class WebFetchTool(BaseTool):
     """只读抓取公开网页正文并转为干净纯文本，内置严格 SSRF 防护。"""
 
@@ -105,15 +115,15 @@ class WebFetchTool(BaseTool):
             "url": {"type": "string", "description": "要读取的公开网页 URL"},
             "max_chars": {
                 "type": "integer",
-                "description": "最多返回正文字符数（500 到 8000，默认 4000）",
-                "default": 4000,
+                "description": "最多返回正文字符数（300 到 3000，默认 1200）",
+                "default": 1200,
             },
         },
         "required": ["url"],
     }
 
-    async def execute(self, url: str, max_chars: int = 4000) -> dict[str, Any]:
-        limit = max(500, min(int(max_chars or 4000), 8000))
+    async def execute(self, url: str, max_chars: int = 1200) -> dict[str, Any]:
+        limit = max(300, min(int(max_chars or 1200), 3000))
         try:
             current_url = await _validate_public_url(url)
             async with httpx.AsyncClient(
@@ -157,12 +167,12 @@ class WebFetchTool(BaseTool):
                 title, text = extract_readable_html(raw_body)
             else:
                 title, text = "", raw_body.strip()
-            truncated = len(text) > limit
+            content, truncated = _truncate_utf8(text, limit)
             return {
                 "success": True,
                 "url": final_url,
-                "title": title,
-                "content": text[:limit],
+                "title": title[:160],
+                "content": content,
                 "truncated": truncated,
             }
         except Exception as exc:

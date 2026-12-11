@@ -232,3 +232,79 @@ async def test_enable_web_search_expands_knowledge_profile_only_when_toggled(mon
     )
     assert exec_blocked["tool_results"][0]["success"] is False
     assert "不允许" in exec_blocked["tool_results"][0]["error"]
+
+
+async def test_execute_node_trims_oversized_web_fetch_within_remaining_skill_budget(monkeypatch):
+    class HugeFetchTool(BaseTool):
+        name = "web_fetch"
+        description = "fetch"
+        parameters = {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+        }
+
+        async def execute(self, url):
+            return {"success": True, "url": url, "title": "长页面", "content": "中文正文" * 5000}
+
+    monkeypatch.setattr(registry, "_tools", {"web_fetch": HugeFetchTool()})
+    user_msg = HumanMessage(content="评估一个面向自由职业者的 AI 报价工具，目标市场为中国大陆。")
+    ai_call = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "call-fetch-1", "name": "web_fetch", "args": {"url": "https://example.com"}}
+        ],
+    )
+    exec_res = await execute_node(
+        AgentState(
+            messages=[user_msg, ai_call],
+            skill_id="ai-product-due-diligence",
+            tool_calls=[
+                {
+                    "id": "call-fetch-1",
+                    "tool": "web_fetch",
+                    "parameters": {"url": "https://example.com"},
+                }
+            ],
+        ),
+        profile="knowledge",
+    )
+    tool_msg = exec_res["messages"][0]
+    # 裁剪后的 ToolMessage 必须能被下一轮 plan_node 正常纳入预算而不抛出 ContextLimitError。
+    llm = DummyLLM(AIMessage(content="已完成尽调评估。"))
+    next_res = await plan_node(
+        AgentState(
+            messages=[user_msg, ai_call, tool_msg],
+            skill_id="ai-product-due-diligence",
+        ),
+        llm,
+        profile="knowledge",
+    )
+    assert next_res["final_answer"] == "已完成尽调评估。"
+    assert '"truncated": true' in tool_msg.content
+
+
+async def test_plan_node_unbinds_tools_and_forces_synthesis_when_turn_budget_is_tight(monkeypatch):
+    from langchain_core.messages import ToolMessage
+
+    monkeypatch.setattr(registry, "_tools", {"web_search": DummyTool("web_search")})
+    user_msg = HumanMessage(content="调研竞品")
+    ai_call = AIMessage(
+        content="",
+        tool_calls=[{"id": "c1", "name": "web_search", "args": {}}],
+    )
+    # 模拟首轮检索后已消耗大部分上下文预算（剩余不足 2400 字节）。
+    heavy_tool = ToolMessage(content="资料" * 1400, tool_call_id="c1", name="web_search")
+    llm = DummyLLM(AIMessage(content="基于已有检索结果生成完整报告。"))
+    res = await plan_node(
+        AgentState(
+            messages=[user_msg, ai_call, heavy_tool],
+            skill_id="ai-product-due-diligence",
+            current_step=1,
+        ),
+        llm,
+        profile="knowledge",
+    )
+    assert res["final_answer"] == "基于已有检索结果生成完整报告。"
+    assert llm.schemas == []
+    assert "停止继续调用工具" in llm.prompts[0]

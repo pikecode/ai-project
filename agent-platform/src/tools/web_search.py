@@ -18,7 +18,7 @@ USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
-def _clean_text(text: str | None, limit: int = 280) -> str:
+def _clean_text(text: str | None, limit: int = 160) -> str:
     cleaned = HTML_TAG_RE.sub("", text or "")
     cleaned = " ".join(cleaned.split())
     return cleaned[:limit]
@@ -206,18 +206,18 @@ class WebSearchTool(BaseTool):
             "query": {"type": "string", "description": "搜索关键词"},
             "max_results": {
                 "type": "integer",
-                "description": "返回结果条数（1 到 10，默认 5）",
-                "default": 5,
+                "description": "返回结果条数（1 到 8，默认 4）",
+                "default": 4,
             },
         },
         "required": ["query"],
     }
 
-    async def execute(self, query: str, max_results: int = 5) -> dict[str, Any]:
+    async def execute(self, query: str, max_results: int = 4) -> dict[str, Any]:
         cleaned_query = (query or "").strip()
         if not cleaned_query:
             return {"success": False, "error": "搜索关键词不能为空"}
-        limit = max(1, min(int(max_results or 5), 10))
+        limit = max(1, min(int(max_results or 4), 8))
         provider, api_key, searxng_url = _resolve_provider_and_key()
         try:
             async with httpx.AsyncClient(
