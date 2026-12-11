@@ -13,7 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 
 from src.agent.context import ContextLimitError, fit_messages
-from src.agent.nodes import create_llm
+from src.agent.nodes import create_llm, is_tool_parse_error
 from src.agent.skills import AgentSpec, WorkflowStageSpec, load_agent_prompt
 from src.agent.state import AgentState
 from src.agent.verifiers import run_post_verifiers, run_pre_verifiers
@@ -223,19 +223,42 @@ def create_workflow_agent_graph(
                 )
                 working = list(messages)
                 new_tool_results = []
+                stage_warnings: list[str] = []
                 content = ""
                 rounds = 0
                 max_rounds = max(1, stage.max_tool_steps)
                 tool_llm = llm.bind_tools(schemas) if schemas else llm
                 for _ in range(max_rounds):
                     rounds += 1
-                    response = await tool_llm.ainvoke([SystemMessage(content=prompt), *working])
+                    try:
+                        response = await tool_llm.ainvoke([SystemMessage(content=prompt), *working])
+                    except Exception as exc:
+                        if not schemas or not is_tool_parse_error(exc):
+                            raise
+                        retry_prompt = (
+                            prompt
+                            + "\n\n【格式提醒】上一轮工具调用格式解析失败，请每次仅调用 1 个工具并严格按参数格式输出。"
+                        )
+                        try:
+                            response = await tool_llm.ainvoke(
+                                [SystemMessage(content=retry_prompt), *working]
+                            )
+                        except Exception as retry_exc:
+                            if not is_tool_parse_error(retry_exc):
+                                raise
+                            stage_warnings.append(
+                                "本地模型工具调用格式解析异常，已基于已收集证据继续整理本阶段结果。"
+                            )
+                            break
                     if response.response_metadata.get("finish_reason") == "length":
                         raise ContextLimitError(
                             f"{spec.label}在阶段“{stage.label}”达到输出上限，请缩小内容或调整 OUTPUT_TOKENS。"
                         )
                     if getattr(response, "invalid_tool_calls", None):
-                        raise ValueError(f"{spec.label}在阶段“{stage.label}”返回了无效的工具参数")
+                        stage_warnings.append(
+                            "检测到无效工具参数，已结束本阶段检索并整理已有证据。"
+                        )
+                        break
                     if not response.tool_calls:
                         content = str(response.content or "").strip()
                         break
@@ -265,15 +288,16 @@ def create_workflow_agent_graph(
 
             outputs[stage.save_as] = content
             merged_tools = [*state.tool_results, *new_tool_results]
+            warnings = ["较早的对话已从本次模型上下文中移除，历史记录仍保留。"] if removed else []
+            if allowed_tools:
+                warnings.extend(stage_warnings)
             update: dict[str, Any] = {
                 "stage_outputs": outputs,
                 "current_step": steps_used,
                 "agent_step": stage.label,
                 "resume_stage": None,
                 "approval_decision": None,
-                "warnings": (
-                    ["较早的对话已从本次模型上下文中移除，历史记录仍保留。"] if removed else []
-                ),
+                "warnings": warnings,
             }
             if new_tool_results:
                 update["tool_results"] = merged_tools
