@@ -1863,10 +1863,49 @@ pre:focus-visible {
     padding-top: 0.25rem;
     display: flex;
     justify-content: flex-end;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.cap-card.active-preset {
+    border-color: var(--accent);
+}
+
+.preset-template-chips {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.preset-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.7rem;
+}
+
+.preset-form-grid label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
+.preset-form-grid input {
+    width: 100%;
+    padding: 0.48rem 0.65rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.84rem;
 }
 
 @media (max-width: 900px) {
-    .cap-grid {
+    .cap-grid,
+    .preset-form-grid {
         grid-template-columns: 1fr;
     }
 }

@@ -29,7 +29,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, switchSkillMode, fillSkillExample, launchStarter, filterConversations, toggleWebSearch, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, loadModelPresets, fillPresetTemplate, saveModelPreset, switchModelPreset, deleteModelPreset, switchSkillMode, fillSkillExample, launchStarter, filterConversations, toggleWebSearch, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -989,4 +989,51 @@ test('knowledge preview accepts docx and xlsx files alongside markdown and pdf',
     await api.previewKnowledge();
     assert.deepEqual(calls, ['/api/knowledge/preview']);
     assert.equal(document.getElementById('knowledge-import-btn').disabled, false);
+});
+
+test('model preset UI fills template, saves preset, switches model and sends model_preset_id', async () => {
+    const {api, context, document} = setup();
+    let savedBody = null;
+    let chatBody = null;
+    context.fetch = async (url, options = {}) => {
+        if (url === '/api/models/presets' && options.method === 'POST') {
+            savedBody = JSON.parse(options.body);
+            return {
+                ok: true,
+                json: async () => ({
+                    preset: {id: savedBody.id, label: savedBody.label, model: savedBody.model, base_url: savedBody.base_url, has_api_key: true, api_key_masked: 'sk-***1234', is_local: false, builtin: false},
+                    presets: [
+                        {id: 'default', label: '本地默认', model: 'qwen3.5:4b', is_local: true, builtin: true},
+                        {id: savedBody.id, label: savedBody.label, model: savedBody.model, base_url: savedBody.base_url, has_api_key: true, api_key_masked: 'sk-***1234', is_local: false, builtin: false},
+                    ],
+                }),
+            };
+        }
+        if (url === '/api/chat/stream') {
+            chatBody = JSON.parse(options.body);
+            return {
+                ok: true,
+                body: stream('data: ' + JSON.stringify({type: 'done', response: '来自强模型', conversation_id: 'm1'}) + '\n\n'),
+            };
+        }
+        return {ok: true, json: async () => []};
+    };
+
+    api.fillPresetTemplate('deepseek');
+    assert.equal(document.getElementById('preset-id').value, 'deepseek-chat');
+    assert.equal(document.getElementById('preset-base-url').value, 'https://api.deepseek.com/v1');
+    document.getElementById('preset-api-key').value = 'sk-test-1234';
+    await api.saveModelPreset();
+    assert.equal(savedBody.id, 'deepseek-chat');
+    // 保存后自动清空页面密码框，防止残留。
+    assert.equal(document.getElementById('preset-api-key').value, '');
+
+    const selector = document.getElementById('model-preset');
+    assert.deepEqual(selector.children.map(o => o.value), ['default', 'deepseek-chat']);
+    selector.value = 'deepseek-chat';
+    api.switchModelPreset();
+
+    document.getElementById('message').value = '用强模型分析一下';
+    await api.send();
+    assert.equal(chatBody.model_preset_id, 'deepseek-chat');
 });

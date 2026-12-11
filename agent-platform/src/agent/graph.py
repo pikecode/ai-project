@@ -3,6 +3,7 @@
 from langgraph.graph import END, START, StateGraph
 
 from src.agent.approval import requires_approval
+from src.agent.model_presets import resolve_preset_target
 from src.agent.nodes import create_llm, execute_node, observe_node, plan_node, profile_policy
 from src.agent.state import AgentState
 from src.config import Config, resolve_llm_target
@@ -66,6 +67,28 @@ def create_agent_graph(base_url="http://localhost:11434/v1", model="qwen3.5:4b")
     routed_llms = {}
 
     def select_llm(state: AgentState):
+        if state.model_preset_id and state.model_preset_id != "default":
+            resolved = resolve_preset_target(state.model_preset_id, Config.from_env())
+            if resolved is not None:
+                target, effort = resolved
+                cache_key = (target, effort)
+                if cache_key not in routed_llms:
+                    try:
+                        routed_llms[cache_key] = create_llm(
+                            target.base_url,
+                            target.model,
+                            api_key=target.api_key,
+                            output_tokens=target.output_tokens,
+                            reasoning_effort=effort or None,
+                        )
+                    except TypeError:
+                        routed_llms[cache_key] = create_llm(
+                            target.base_url,
+                            target.model,
+                            api_key=target.api_key,
+                            output_tokens=target.output_tokens,
+                        )
+                return routed_llms[cache_key]
         active_skill = state.skill_id or state.auto_routed_skill
         if not active_skill:
             return default_llm

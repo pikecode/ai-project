@@ -234,4 +234,21 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 			t.Fatalf("post route GET should be 405: %s %d", approvePath, badMethod.Code)
 		}
 	}
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{"GET", "/api/models/presets", 200},
+		{"POST", "/api/models/presets", 200},
+		{"DELETE", "/api/models/presets/deepseek-v3", 200},
+		{"POST", "/api/models/presets/deepseek-v3/test", 200},
+		{"GET", "/api/models/presets/deepseek-v3/test", 405},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`)))
+		if w.Code != tc.want {
+			t.Fatalf("model preset route %s %s: got %d want %d", tc.method, tc.path, w.Code, tc.want)
+		}
+	}
 }
