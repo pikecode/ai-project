@@ -28,6 +28,7 @@ from src.agent.approval import (
 from src.agent.context import ContextLimitError, fit_messages
 from src.agent.documents import attachment_context
 from src.agent.graph import create_agent_graph
+from src.agent.memory import add_memory, delete_memory, list_memories, update_memory
 from src.agent.model_presets import (
     delete_model_preset,
     get_model_preset,
@@ -124,6 +125,18 @@ class ModelPresetRequest(BaseModel):
     api_key_env: str = Field(default="", max_length=64)
     output_tokens: int = Field(default=2048, ge=128, le=16384)
     reasoning_effort: str = Field(default="", max_length=16)
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=240)
+    category: Literal["profile", "preference", "business", "constraint"] = "preference"
+    enabled: bool = True
+
+
+class MemoryUpdateRequest(BaseModel):
+    content: str | None = Field(default=None, min_length=1, max_length=240)
+    category: Literal["profile", "preference", "business", "constraint"] | None = None
+    enabled: bool | None = None
 
 
 class ConversationResponse(BaseModel):
@@ -465,6 +478,7 @@ def build_chat_trace(
     auto_routed_skill: str | None = None,
     skill_disclosure: str | None = None,
     approvals: list[dict] | None = None,
+    memories_used: int = 0,
 ) -> dict:
     """生成单轮对话脱敏执行 Trace，绝不包含 API Key 或敏感配置。"""
     settings = Config.from_env()
@@ -513,6 +527,8 @@ def build_chat_trace(
         trace["skill_disclosure"] = skill_disclosure
     if approvals:
         trace["approvals"] = approvals
+    if memories_used:
+        trace["memories_used"] = memories_used
     verification_summary = summarize_verification_trace(verification)
     if verification_summary is not None:
         trace["verification"] = verification_summary
@@ -565,6 +581,7 @@ async def run_chat(
     verification = None
     auto_routed_skill = state.auto_routed_skill
     skill_disclosure = state.skill_disclosure
+    memories_used = state.memories_used
     live_messages = list(state.messages)
     live_stage_outputs = dict(state.stage_outputs)
     live_review_notes = state.review_notes
@@ -597,6 +614,8 @@ async def run_chat(
                         auto_routed_skill = str(data["auto_routed_skill"])
                     if data.get("skill_disclosure"):
                         skill_disclosure = str(data["skill_disclosure"])
+                    if data.get("memories_used"):
+                        memories_used = max(memories_used, int(data["memories_used"]))
                     if data.get("agent_step"):
                         agent_steps.append(str(data["agent_step"]))
                         yield {"type": "agent_step", "content": data["agent_step"]}
@@ -671,6 +690,7 @@ async def run_chat(
             auto_routed_skill=auto_routed_skill,
             skill_disclosure=skill_disclosure,
             approvals=approvals,
+            memories_used=memories_used,
         )
         await save_message(
             session,
@@ -1164,6 +1184,47 @@ async def test_model_preset(preset_id: str):
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "detail": f"连接失败：{type(exc).__name__}",
         }
+
+
+@app.get("/memories")
+async def get_memories():
+    return {"memories": list_memories()}
+
+
+@app.post("/memories")
+async def create_memory(request: MemoryCreateRequest):
+    try:
+        item = add_memory(
+            content=request.content,
+            category=request.category,
+            enabled=request.enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"memory": item, "memories": list_memories()}
+
+
+@app.patch("/memories/{memory_id}")
+async def patch_memory(memory_id: str, request: MemoryUpdateRequest):
+    try:
+        item = update_memory(
+            memory_id,
+            content=request.content,
+            category=request.category,
+            enabled=request.enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if item is None:
+        raise HTTPException(404, "长期记忆条目不存在")
+    return {"memory": item, "memories": list_memories()}
+
+
+@app.delete("/memories/{memory_id}")
+async def remove_memory(memory_id: str):
+    if not delete_memory(memory_id):
+        raise HTTPException(404, "长期记忆条目不存在")
+    return {"deleted": True, "id": memory_id, "memories": list_memories()}
 
 
 @app.get("/runtime")

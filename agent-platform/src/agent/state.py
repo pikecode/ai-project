@@ -20,6 +20,7 @@ class AgentState(BaseModel):
     skill_disclosure: str | None = None
     enable_web_search: bool = False
     model_preset_id: str | None = None
+    memories_used: int = 0
     agent_id: str | None = None
     review_notes: str | None = None
     agent_step: str | None = None

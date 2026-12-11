@@ -244,6 +244,11 @@ func TestKnowledgeImportAndSourceRoutes(t *testing.T) {
 		{"DELETE", "/api/models/presets/deepseek-v3", 200},
 		{"POST", "/api/models/presets/deepseek-v3/test", 200},
 		{"GET", "/api/models/presets/deepseek-v3/test", 405},
+		{"GET", "/api/memories", 200},
+		{"POST", "/api/memories", 200},
+		{"PATCH", "/api/memories/mem-1", 200},
+		{"DELETE", "/api/memories/mem-1", 200},
+		{"PUT", "/api/memories/mem-1", 405},
 	} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`)))

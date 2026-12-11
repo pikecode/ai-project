@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 
 from src.agent.context import ContextLimitError, fit_messages
+from src.agent.memory import build_memory_prompt
 from src.agent.model_presets import resolve_preset_target
 from src.agent.nodes import create_llm, is_tool_parse_error
 from src.agent.skills import AgentSpec, WorkflowStageSpec, load_agent_prompt
@@ -219,6 +220,11 @@ def create_workflow_agent_graph(
             injected = _format_injected_inputs(stage, outputs, state.checkpoint_feedback)
             if injected:
                 prompt = f"{prompt}\n\n{injected}"
+            memories_used = 0
+            if stage.final:
+                memory_block, memories_used = build_memory_prompt()
+                if memory_block:
+                    prompt += memory_block
 
             if not allowed_tools:
                 messages, removed = fit_messages(
@@ -331,6 +337,8 @@ def create_workflow_agent_graph(
             }
             if new_tool_results:
                 update["tool_results"] = merged_tools
+            if memories_used:
+                update["memories_used"] = memories_used
             if stage.save_as == "review_notes":
                 update["review_notes"] = content
             if stage.final:

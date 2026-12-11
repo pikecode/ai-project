@@ -29,7 +29,7 @@ function setup() {
     const context = vm.createContext({document, TextDecoder, AbortController, FormData, URLSearchParams, Blob, URL, console,
         fetch: async () => ({ok: true, json: async () => []})});
     vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, loadModelPresets, fillPresetTemplate, saveModelPreset, switchModelPreset, deleteModelPreset, switchSkillMode, fillSkillExample, launchStarter, filterConversations, toggleWebSearch, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
+    return {context, document, api: vm.runInContext('({readEvents, addMessage, updateMessage, send, openSource, previewKnowledge, importKnowledge, invalidateKnowledgePreview, addKnowledge, loadKnowledgeSources, deleteKnowledgeSource, loadModes, reloadModes, renderCapabilities, loadModelPresets, fillPresetTemplate, saveModelPreset, switchModelPreset, deleteModelPreset, loadMemories, createMemory, toggleMemory, removeMemory, switchSkillMode, fillSkillExample, launchStarter, filterConversations, toggleWebSearch, buildMarkdownExport, exportMarkdown, loadConversations, toggleTheme})', context)};
 }
 
 function stream(text, bytewise = false) {
@@ -1036,4 +1036,57 @@ test('model preset UI fills template, saves preset, switches model and sends mod
     document.getElementById('message').value = '用强模型分析一下';
     await api.send();
     assert.equal(chatBody.model_preset_id, 'deepseek-chat');
+});
+
+test('user memory UI creates, toggles, deletes memories and renders trace memory count', async () => {
+    const {api, context, document} = setup();
+    let store = [];
+    context.fetch = async (url, options = {}) => {
+        const method = options.method || 'GET';
+        if (url === '/api/memories' && method === 'POST') {
+            const body = JSON.parse(options.body);
+            store = [{id: 'm1', category: body.category, category_label: '业务口径', content: body.content, enabled: true}];
+            return {ok: true, json: async () => ({memory: store[0], memories: store})};
+        }
+        if (url === '/api/memories/m1' && method === 'PATCH') {
+            const body = JSON.parse(options.body);
+            store = [{...store[0], enabled: body.enabled}];
+            return {ok: true, json: async () => ({memory: store[0], memories: store})};
+        }
+        if (url === '/api/memories/m1' && method === 'DELETE') {
+            store = [];
+            return {ok: true, json: async () => ({deleted: true, memories: store})};
+        }
+        if (url === '/api/chat/stream') {
+            return {
+                ok: true,
+                body: stream('data: ' + JSON.stringify({
+                    type: 'done',
+                    conversation_id: 'mem-c1',
+                    response: '已按您的偏好答复。',
+                    trace: {model: 'qwen3.5:4b', mode: 'profile:general', knowledge_base: 'daily', duration_ms: 400, steps: 1, tools: [], memories_used: 2},
+                }) + '\n\n'),
+            };
+        }
+        return {ok: true, json: async () => []};
+    };
+
+    document.getElementById('memory-category').value = 'business';
+    document.getElementById('memory-input').value = '<script>safe</script>默认不含税';
+    await api.createMemory();
+    const list = document.getElementById('memory-list');
+    assert.equal(list.children.length, 1);
+    assert.match(collectText(list.children[0]), /<script>safe<\/script>默认不含税/);
+
+    await api.toggleMemory('m1', false);
+    assert.match(list.children[0].className, /is-disabled/);
+
+    await api.removeMemory('m1');
+    assert.match(list.textContent, /暂无长期记忆/);
+
+    document.getElementById('message').value = '你好';
+    await api.send();
+    const bubble = document.getElementById('chat').children[1];
+    const details = bubble.children.find(child => child.className === 'trace-panel');
+    assert.ok(details.children[1].children.some(row => row.textContent.includes('已载入 2 条个人偏好/背景')));
 });
