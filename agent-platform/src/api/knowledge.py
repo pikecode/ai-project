@@ -13,6 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.tools.office import extract_office_bytes
 from src.tools.pdf import PDFTool
 from src.tools.rag import KnowledgeBase, get_knowledge_tool
 
@@ -87,6 +88,16 @@ def parse_preview(filename, data, title, version):
             warnings.append(
                 f"PDF 有 {missing} 页未提取到文字，可能为空白页或扫描页；这些页不会导入，请核对原件。"
             )
+    elif suffix in {".docx", ".xlsx"}:
+        try:
+            extracted = extract_office_bytes(filename, data)
+        except Exception as exc:
+            raise HTTPException(400, f"无法读取 Office 文档：{exc}") from exc
+        if extracted["truncated"]:
+            raise HTTPException(
+                413, "文档内容超出 20 万字符或行数上限，请拆分后导入；未导入任何内容"
+            )
+        blocks = [(item["page"], item["text"]) for item in extracted["pages"]]
     else:
         try:
             text = data.decode("utf-8-sig").replace("\r\n", "\n")
@@ -147,8 +158,17 @@ async def preview_file(
         filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
         if not filename or len(filename) > 255 or any(ord(char) < 32 for char in filename):
             raise HTTPException(400, "文件名无效或过长")
-        if Path(filename).suffix.lower() not in {".pdf", ".txt", ".md", ".markdown"}:
-            raise HTTPException(400, "请选择 Markdown、TXT 或 PDF 文件")
+        if Path(filename).suffix.lower() not in {
+            ".pdf",
+            ".txt",
+            ".md",
+            ".markdown",
+            ".docx",
+            ".xlsx",
+        }:
+            raise HTTPException(
+                400, "请选择 Markdown、TXT、PDF、Word (.docx) 或 Excel (.xlsx) 文件"
+            )
         data = bytearray()
         while chunk := await file.read(1024 * 1024):
             data.extend(chunk)
